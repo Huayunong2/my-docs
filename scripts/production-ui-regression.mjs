@@ -886,8 +886,7 @@ try {
     const paths = await page
       .locator(".sb-refined a.shell-nav-link")
       .evaluateAll((links) => links.map((link) => link.getAttribute("href")));
-    assert.equal(paths.length, 9);
-    assert(paths.includes("/profile"), "personal profile is reachable from desktop navigation");
+    assert.equal(paths.length, 8);
     assert.equal(new Set(paths).size, paths.length);
     assert.equal(
       await page.locator(".sb-refined a[aria-current=page]").count(),

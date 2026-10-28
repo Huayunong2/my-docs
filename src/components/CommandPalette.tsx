@@ -10,13 +10,11 @@ import {
   NotebookPen,
   Search,
   Settings,
-  UserRound,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { Page } from "../App";
 
 const commands: { id: Page; label: string; icon: LucideIcon; hint?: string }[] = [
-  { id: "profile", label: "个人档案", icon: UserRound },
   { id: "today", label: "今日", icon: NotebookPen, hint: "1" },
   { id: "history", label: "记录", icon: CalendarDays, hint: "2" },
   { id: "search", label: "搜索", icon: Search, hint: "4" },

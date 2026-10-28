@@ -419,6 +419,39 @@ fn invalid_portable_archive_imports_nothing() {
 }
 
 #[test]
+fn portable_archive_refuses_to_silently_drop_removed_profile_data() {
+    let mut db = Database::new_in_memory().expect("in-memory database");
+    let archive = json!({
+        "version": 4,
+        "articles": [{
+            "id": "article-1",
+            "date": "2026-07-16",
+            "title": "记录",
+            "content": "必须保留",
+            "mood": "",
+            "tags": [],
+            "word_count": 5,
+            "created_at": "2026-07-16T09:00:00",
+            "updated_at": "2026-07-16T09:00:00"
+        }],
+        "reviews": [],
+        "knowledge_cards": [],
+        "personal_profile": {"profile": {"name": "旧档案"}}
+    });
+
+    let error = db
+        .portable_archive()
+        .import_json(archive)
+        .expect_err("legacy profile data must not be ignored");
+    assert!(error.to_string().contains("为避免静默丢弃"));
+    assert!(db
+        .articles()
+        .find_by_date("2026-07-16")
+        .expect("query daily record")
+        .is_none());
+}
+
+#[test]
 fn portable_archive_round_trip_preserves_daily_records_as_domain_values() {
     let mut source = Database::new_in_memory().expect("source database");
     source
