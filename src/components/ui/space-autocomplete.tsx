@@ -1,7 +1,9 @@
 import { useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { Check, ChevronDown, Folder } from "lucide-react";
+import { ChevronDown, Folder, Plus } from "lucide-react";
 import type { KnowledgeProject } from "../../lib/api";
 import { cn } from "../../lib/utils";
+import { Input } from "./reading-surface";
+import { Popover, PopoverAnchor, PopoverContent } from "./popover";
 
 type SpaceAutocompleteProps = {
   spaces: KnowledgeProject[];
@@ -11,9 +13,10 @@ type SpaceAutocompleteProps = {
   onEnter?: () => void;
   onComma?: () => void;
   onKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void;
-  onBlurCommit?: () => void;
   placeholder?: string;
   ariaLabel: string;
+  inputId?: string;
+  excludedNames?: string[];
   inputClassName?: string;
   containerClassName?: string;
   disabled?: boolean;
@@ -21,11 +24,6 @@ type SpaceAutocompleteProps = {
   allowCustom?: boolean;
   showIcon?: boolean;
 };
-
-function spaceMatches(space: KnowledgeProject, query: string) {
-  if (!query) return true;
-  return space.name.toLocaleLowerCase().includes(query);
-}
 
 export default function SpaceAutocomplete({
   spaces,
@@ -35,9 +33,10 @@ export default function SpaceAutocomplete({
   onEnter,
   onComma,
   onKeyDown,
-  onBlurCommit,
   placeholder = "选择空间",
   ariaLabel,
+  inputId,
+  excludedNames,
   inputClassName,
   containerClassName,
   disabled,
@@ -46,101 +45,92 @@ export default function SpaceAutocomplete({
   showIcon = true,
 }: SpaceAutocompleteProps) {
   const [open, setOpen] = useState(false);
-  const [highlightedIndex, setHighlightedIndex] = useState(0);
-  const blurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const generatedId = useId();
-  const listId = `space-options-${generatedId.replace(/:/g, "")}`;
-  const query = value.trim().toLocaleLowerCase();
-  const suggestions = useMemo(() => {
-    return spaces
-      .filter((space) => space.status !== "archived" && spaceMatches(space, query))
-      .sort((a, b) => {
-        if (!query) return 0;
-        const aName = a.name.toLocaleLowerCase();
-        const bName = b.name.toLocaleLowerCase();
-        const aStarts = aName.startsWith(query) ? 0 : 1;
-        const bStarts = bName.startsWith(query) ? 0 : 1;
-        return aStarts - bStarts || a.name.localeCompare(b.name, "zh-CN");
-      })
-      .slice(0, 7);
-  }, [query, spaces]);
-  const exactMatch = spaces.some((space) => space.status !== "archived" && space.name.toLocaleLowerCase() === query);
-  const showList = open && (suggestions.length > 0 || (allowCustom && !!query));
+  const [highlighted, setHighlighted] = useState(-1);
+  const anchor = useRef<HTMLDivElement>(null);
+  const listId = useId();
+  const raw = value.trim();
+  const query = raw.toLocaleLowerCase();
+  const suggestions = useMemo(() => spaces
+    .filter((space) => space.status !== "archived" && !excludedNames?.includes(space.name) && space.name.toLocaleLowerCase().includes(query))
+    .sort((a, b) => {
+      if (!query) return 0;
+      const aPrefix = a.name.toLocaleLowerCase().startsWith(query);
+      const bPrefix = b.name.toLocaleLowerCase().startsWith(query);
+      return Number(bPrefix) - Number(aPrefix) || a.name.localeCompare(b.name, "zh-CN");
+    })
+    .slice(0, 7), [excludedNames, query, spaces]);
+  const exact = suggestions.find((space) => space.name.toLocaleLowerCase() === query);
+  const alreadySelected = excludedNames?.some((name) => name.toLocaleLowerCase() === query);
+  const known = spaces.some((space) => space.status !== "archived" && space.name.toLocaleLowerCase() === query);
+  const custom = allowCustom && raw && !known && !alreadySelected ? raw : "";
+  const options = [...suggestions.map((space) => space.name), ...(custom ? [custom] : [])];
+  const visible = open && !disabled;
 
-  const selectSpace = (name: string) => {
+  const close = () => {
+    setHighlighted(-1);
+    setOpen(false);
+  };
+  const select = (name: string) => {
     onChange(name);
     onSelect?.(name);
-    setHighlightedIndex(0);
-    setOpen(false);
+    close();
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     onKeyDown?.(event);
     if (event.defaultPrevented) return;
-    if (event.key === "ArrowDown" && suggestions.length > 0) {
+    if (event.key === "Escape" && visible) {
       event.preventDefault();
-      setOpen(true);
-      setHighlightedIndex((index) => Math.min(index + 1, suggestions.length - 1));
+      close();
       return;
     }
-    if (event.key === "ArrowUp" && suggestions.length > 0) {
+    if ((event.key === "ArrowDown" || event.key === "ArrowUp") && options.length) {
       event.preventDefault();
       setOpen(true);
-      setHighlightedIndex((index) => Math.max(index - 1, 0));
-      return;
-    }
-    if (event.key === "Escape") {
-      setOpen(false);
+      const index = event.key === "ArrowDown"
+        ? Math.min(highlighted + 1, options.length - 1)
+        : highlighted < 0 ? options.length - 1 : Math.max(highlighted - 1, 0);
+      setHighlighted(index);
+      requestAnimationFrame(() => document.getElementById(`${listId}-${index}`)?.scrollIntoView({ block: "nearest" }));
       return;
     }
     if (event.key === "Enter") {
       event.preventDefault();
-      const highlighted = suggestions[highlightedIndex];
-      if (open && highlighted) {
-        selectSpace(highlighted.name);
-      } else {
-        onEnter?.();
-      }
+      const choice = visible ? options[highlighted] || exact?.name || (onSelect ? custom : "") : "";
+      if (choice) select(choice);
+      else if (!alreadySelected) onEnter?.();
       return;
     }
-    if (event.key === "," || event.key === "，") {
+    if (onComma && (event.key === "," || event.key === "，")) {
       event.preventDefault();
-      onComma?.();
+      onComma();
+      close();
     }
   };
 
   return (
-    <div className={cn("relative min-w-0", containerClassName)}>
-      <div className="relative">
-        {showIcon && <Folder className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--ui-text-subtle)]" size={14} />}
-        <input
+    <Popover open={visible} onOpenChange={(next) => next ? setOpen(true) : close()}>
+      <PopoverAnchor ref={anchor} className={cn("relative min-w-0", containerClassName)}>
+        {showIcon && <Folder aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--ui-text-subtle)]" size={15} />}
+        <Input
+          id={inputId}
           value={value}
           onChange={(event) => {
             onChange(event.target.value);
             setOpen(true);
-            setHighlightedIndex(0);
+            setHighlighted(-1);
           }}
-          onFocus={() => {
-            if (blurTimerRef.current) clearTimeout(blurTimerRef.current);
-            setOpen(true);
-          }}
-          onBlur={() => {
-            blurTimerRef.current = setTimeout(() => {
-              setOpen(false);
-              onBlurCommit?.();
-            }, 120);
-          }}
+          onFocus={() => setOpen(true)}
+          onClick={() => setOpen(true)}
           onKeyDown={handleKeyDown}
           placeholder={placeholder}
-          className={cn(
-            "w-full min-w-0 pr-9",
-            inputClassName || "ui-field h-10 pl-9 text-xs",
-          )}
+          className={cn("w-full min-w-0 pr-9", inputClassName || "ui-field h-11 pl-9")}
           aria-label={ariaLabel}
           aria-autocomplete="list"
-          aria-controls={showList ? listId : undefined}
-          aria-expanded={showList}
-          aria-activedescendant={showList && suggestions[highlightedIndex] ? `${listId}-${highlightedIndex}` : undefined}
+          aria-controls={visible ? listId : undefined}
+          aria-expanded={visible}
+          aria-activedescendant={visible && options[highlighted] ? `${listId}-${highlighted}` : undefined}
           role="combobox"
           disabled={disabled}
           autoFocus={autoFocus}
@@ -149,49 +139,63 @@ export default function SpaceAutocomplete({
           aria-hidden="true"
           className={cn(
             "pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[var(--ui-text-subtle)] transition-transform",
-            showList && "rotate-180",
+            visible && "rotate-180",
           )}
           size={14}
         />
-      </div>
-      {showList && (
-        <div id={listId} role="listbox" className="ui-floating-surface absolute left-0 right-0 top-full z-[95] mt-1 max-h-60 overflow-y-auto rounded-xl p-1.5 shadow-lg">
-          <div className="px-2 py-1 text-[10px] font-semibold tracking-[0.08em] text-[var(--ui-text-subtle)]">
-            {query ? "匹配空间" : "快速选择空间"}
-          </div>
+      </PopoverAnchor>
+      <PopoverContent
+        align="start"
+        collisionPadding={12}
+        collisionBoundary={anchor.current?.closest("[role=dialog], #main-content") ?? undefined}
+        role="presentation"
+        className="w-[var(--radix-popover-trigger-width)] min-w-0 max-w-[var(--radix-popover-content-available-width)] p-1.5"
+        onOpenAutoFocus={(event) => event.preventDefault()}
+        onCloseAutoFocus={(event) => event.preventDefault()}
+        onInteractOutside={(event) => {
+          if (anchor.current?.contains(event.detail.originalEvent.target as Node)) event.preventDefault();
+        }}
+      >
+        <div id={listId} role="listbox" aria-label="可选空间" className="max-h-[min(15rem,calc(var(--radix-popover-content-available-height)-12px))] overflow-y-auto overscroll-contain">
+          {options.length === 0 && <p className="px-3 py-2 text-sm text-[var(--ui-text-muted)]">{alreadySelected ? "已添加此空间" : query ? "没有匹配的空间" : "暂无可选空间"}</p>}
           {suggestions.map((space, index) => (
             <button
               key={space.name}
               id={`${listId}-${index}`}
               type="button"
               role="option"
-              aria-selected={index === highlightedIndex}
+              tabIndex={-1}
+              aria-selected={index === highlighted}
               onMouseDown={(event) => event.preventDefault()}
-              onClick={() => selectSpace(space.name)}
-              className={cn(
-                "flex min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors",
-                index === highlightedIndex ? "bg-[var(--ui-surface-selected)] text-[var(--ui-accent-text)]" : "text-[var(--ui-text)] hover:bg-[var(--ui-surface-hover)]",
-              )}
+              onClick={() => select(space.name)}
+              className="ui-command-item flex min-h-11 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm aria-selected:bg-[var(--ui-surface-selected)]"
             >
-              <span className="ui-status-muted flex h-6 w-6 shrink-0 items-center justify-center rounded-md">
-                <Folder size={13} />
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate font-medium">{space.name}</span>
-                <span className="mt-0.5 block truncate text-[10px] text-[var(--ui-text-subtle)]">
+              <Folder aria-hidden="true" size={16} className="shrink-0 text-[var(--ui-text-muted)]" />
+              <span className="min-w-0">
+                <span className="block break-words font-medium">{space.name}</span>
+                <span className="block text-xs text-[var(--ui-text-muted)]">
                   {space.kind === "project" ? "项目" : "主题"} · {space.count} 个知识条目
                 </span>
               </span>
-              {index === highlightedIndex && <Check size={14} className="shrink-0" />}
             </button>
           ))}
-          {allowCustom && query && !exactMatch && (
-            <div className="mt-1 border-t border-[var(--ui-border)] px-2.5 py-2 text-[10px] leading-4 text-[var(--ui-text-subtle)]">
-              未找到同名空间；按 Enter 可使用“{value.trim()}”，建议先从上方选取已有空间。
-            </div>
+          {custom && (
+            <button
+              id={`${listId}-${suggestions.length}`}
+              type="button"
+              role="option"
+              tabIndex={-1}
+              aria-selected={highlighted === suggestions.length}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => select(custom)}
+              className="ui-command-item flex min-h-11 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm aria-selected:bg-[var(--ui-surface-selected)]"
+            >
+              <Plus size={16} className="shrink-0" aria-hidden="true" />
+              <span className="min-w-0 break-all">使用「{custom}」</span>
+            </button>
           )}
         </div>
-      )}
-    </div>
+      </PopoverContent>
+    </Popover>
   );
 }

@@ -562,6 +562,7 @@ export const knowledgeQueryKeys = {
   allCards: ["knowledgeCards", "all"] as const,
   cardsRoot: ["knowledgeCards"] as const,
   card: (id: string) => ["knowledgeCards", "card", id] as const,
+  labelsRoot: ["knowledgeCardLabels"] as const,
   labels: (ids: string[] | "all") => ["knowledgeCardLabels", ids] as const,
   summaryRoot: ["knowledgeCards", "summary"] as const,
   summary: (project = "") => ["knowledgeCards", "summary", project || "all"] as const,

@@ -148,6 +148,12 @@ function titleForPath(pathname: string) {
   return labels[pathname] || "每日总结";
 }
 
+declare module "@tanstack/history" {
+  interface HistoryState {
+    knowledgeRelationOrigin?: number;
+  }
+}
+
 export interface AppShellContextValue {
   navigate: (page: Page) => void;
   updateSearch: (patch: Record<string, unknown>, replace?: boolean) => void;
@@ -155,7 +161,7 @@ export interface AppShellContextValue {
   openReviewLibrary: (returnTo?: string) => void;
   returnFromToday: (returnTo?: string) => void;
   openSearchTerm: (query: string) => void;
-  openKnowledgeCard: (cardId: string) => void;
+  openKnowledgeCard: (cardId: string, fromRelation?: boolean) => void;
   openKnowledgeQuality: (quality: api.KnowledgeCardQuality) => void;
   openNewKnowledgeCard: () => void;
   backToKnowledge: () => void;
@@ -495,6 +501,7 @@ export function AppShell() {
   const updateSearch = useCallback((patch: Record<string, unknown>, replace = false) => {
     void routerNavigate({
       replace,
+      state: (previous) => ({ knowledgeRelationOrigin: previous.knowledgeRelationOrigin }),
       search: (previous) => {
         const next = { ...previous, ...patch };
         const previousSearch = previous as unknown as Record<string, unknown>;
@@ -560,13 +567,14 @@ export function AppShell() {
   }, [go]);
 
   const readingOrigin = useRef<{ href: string; index: number } | null>(null);
-  const openKnowledgeCard = useCallback((cardId: string) => {
+  const openKnowledgeCard = useCallback((cardId: string, fromRelation = false) => {
     const origin = !location.pathname.startsWith("/knowledge") ? `${location.pathname}${location.searchStr}` : undefined;
     if (origin) readingOrigin.current = { href: origin, index: window.history.state?.__TSR_index };
     preloadPage("knowledge");
     void routerNavigate({
       to: "/knowledge/$cardId" as never,
       params: { cardId } as never,
+      state: { knowledgeRelationOrigin: fromRelation ? location.state.__TSR_index : undefined },
       search: (previous) => ({
         q: previous.q,
         returnTo: origin || previous.returnTo,
@@ -581,7 +589,7 @@ export function AppShell() {
         view: "detail",
       }) as never,
     });
-  }, [routerNavigate, location.pathname, location.searchStr]);
+  }, [routerNavigate, location.pathname, location.searchStr, location.state.__TSR_index]);
 
   const openKnowledgeQuality = useCallback((quality: api.KnowledgeCardQuality) => {
     preloadPage("knowledge");
@@ -623,6 +631,11 @@ export function AppShell() {
   // Route chunks are loaded on navigation or explicit hover/focus intent.
 
   const backToKnowledge = useCallback(() => {
+    const { knowledgeRelationOrigin, __TSR_index } = location.state;
+    if (knowledgeRelationOrigin !== undefined && knowledgeRelationOrigin < __TSR_index) {
+      window.history.go(knowledgeRelationOrigin - __TSR_index);
+      return;
+    }
     const target = location.search.returnTo;
     if (typeof target === "string") {
       const origin = readingOrigin.current;
@@ -635,7 +648,7 @@ export function AppShell() {
       to: "/knowledge" as never,
       search: (previous) => ({ ...previous, view: undefined }) as never,
     });
-  }, [routerNavigate, location.search.returnTo, returnFromToday]);
+  }, [routerNavigate, location.search.returnTo, location.state, returnFromToday]);
 
   const returnFromConnectionSettings = useCallback((message?: string) => {
     if (message) toast.success(message);

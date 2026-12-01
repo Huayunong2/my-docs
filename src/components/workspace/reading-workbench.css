@@ -1,7 +1,7 @@
 /* Shared reading roles. Layout remains in each workspace's stylesheet. */
 :root { --ui-radius-field: 8px; --ui-radius-control: 8px; --ui-shadow-panel: 0 1px 2px rgb(20 30 45 / .035); }
 .dark { --ui-shadow-panel: 0 1px 2px rgb(0 0 0 / .12); }
-:is(.ui-panel,.ui-panel-muted,.wb-panel,.ft-panel,.st-card,.settings-card,.rp-period,.history-card,.kl-card,.reading-surface) { border-radius: var(--ui-radius-panel); box-shadow: var(--ui-shadow-panel); }
+:is(.ui-panel,.ui-panel-muted,.wb-panel,.ft-panel,.st-card,.settings-card,.rp-period,.history-card,.reading-surface) { border-radius: var(--ui-radius-panel); box-shadow: var(--ui-shadow-panel); }
 :is(.ui-field,.ui-textarea,.ui-editor-surface,.wb-search,.ft-search-input,.ko-editor input,.ko-editor textarea,.ko-editor select) { border-radius: var(--ui-radius-field); }
 :is(.ui-button-primary,.ui-button-secondary,.ui-button-ghost,.ui-button-danger,.ui-button-success) { border-radius: var(--ui-radius-control); min-height: 36px; }
 .workbench-button { display:inline-flex; align-items:center; justify-content:center; gap:8px; font-size:13px; font-weight:550; transition:background-color 140ms,color 140ms,transform 100ms; }
@@ -57,11 +57,9 @@
 @keyframes workbench-spin { to { transform:rotate(360deg); } }
 @media (min-width:768px) { .markdown-content.prose { font-size:17px; } }
 @media (max-width:767px) {
-  #main-content .kl-reading { padding-inline:20px; }
   #main-content .page-surface-today .today-preview-surface { padding-inline:18px; }
   .reading-actions-sheet { max-height:calc(100dvh - max(20px,env(safe-area-inset-top))); }
-  #main-content .kl-detail-toolbar { border-bottom:0; background:var(--ui-surface); }
-  #main-content :is(.ko-reuse,.ko-organize-existing,.kl-reader-source) { box-shadow:none; }
+  #main-content :is(.ko-reuse,.ko-organize-existing) { box-shadow:none; }
   #main-content .ko-organize-existing { margin-block:20px; }
 }
 @media (prefers-reduced-motion:reduce) { .workbench-button,.ui-modal-surface { transition:none; animation:none; } }
@@ -89,8 +87,6 @@
 .workbench-separator:hover span,.workbench-separator:focus-visible span { background:var(--ui-accent-solid); height:48px; }
 .workbench-separator:focus-visible { border-radius:8px; box-shadow:inset 0 0 0 2px var(--ui-focus); }
 .workbench-split-fallback { display:grid; grid-template-columns:32% minmax(0,1fr); height:100%; gap:16px; min-height:0; }
-.kl-workspace[data-split="true"] { display:flex; gap:0; }
-.kl-workspace[data-split="true"] > .kl-nav { display:none; }
 .today-workspace[data-wide="true"][data-zen="false"] { display:flex; }
 .today-workspace[data-zen="true"] .today-editor-pane { height:100%; }
 .today-narrow-tabs { display:flex; gap:8px; padding:0 32px 16px; }
@@ -108,22 +104,17 @@
 
 .markdown-content.prose { display:flow-root; }
 @media (max-width:767px) {
-  #main-content :is(.kl-card-menu,.kl-filter-button,.kl-pagination button,.rp-period-footer button,.history-card-menu,.rs-grade-grid button) { min-height:44px; }
-  #main-content .kl-card-menu { min-width:44px; }
+  #main-content :is(.rp-period-footer button,.history-card-menu,.rs-grade-grid button) { min-height:44px; }
 }
-.kl-mobile-actions .reading-actions-trigger span { display:none; }
 .reading-actions-sheet[data-state="closed"] { pointer-events:none; }
 .workbench-split-loading { display:grid; grid-template-columns:32% minmax(0,1fr); gap:16px; width:100%; height:100%; min-height:240px; }
 .workbench-split-loading .ui-skeleton { border-radius:24px; }
-.app-shell :is(.ui-panel,.ui-panel-muted,.wb-panel,.ft-panel,.settings-card,.rp-period,.history-card,.kl-card,.kl-library,.kl-detail) { border-radius:var(--ui-radius-panel); }
+.app-shell :is(.ui-panel,.ui-panel-muted,.wb-panel,.ft-panel,.settings-card,.rp-period,.history-card) { border-radius:var(--ui-radius-panel); }
 .app-shell :is(.ui-button-primary,.ui-button-secondary,.ui-button-ghost,.ui-button-danger,.ui-button-success) { border-radius:var(--ui-radius-control); min-height:44px; }
 .reading-actions-sheet.ui-modal-surface { border-radius:28px 28px 0 0; }
 /* Wallpaper remains on the frame; the text always has an opaque reading surface. */
-.kl-reading[data-wallpaper-surface] .kl-reading-content { background:var(--ui-surface); border-radius:20px; padding:20px; }
 .today-preview-surface[data-wallpaper-surface] .today-reading-document { background:var(--ui-surface); border-radius:20px; padding:20px; }
 @media (max-width:767px) {
-  #main-content .kl-reading[data-wallpaper-surface] { background-image:none!important; background-color:var(--ui-surface); }
-  #main-content .kl-reading[data-wallpaper-surface] .kl-reading-content { padding:0; border-radius:0; }
   #main-content .today-preview-surface[data-wallpaper-surface] .today-reading-document { padding:0; }
   .ui-floating-surface[role="menu"] [role="menuitem"] { min-height:44px; }
 }
@@ -138,24 +129,24 @@
 }
 
 /* Product hierarchy: quiet frame, clear headings, restrained controls. */
-.app-shell :is(.wb-heading-icon,.kl-brand-mark) { width:32px; height:36px; border:0; border-radius:0; background:transparent; box-shadow:none; color:var(--ui-text-muted); }
-.wb-heading,.kl-page-title { gap:12px; }
-.app-shell :is(.wb-heading h1,.kl-page-title h1) { font-size:26px; font-weight:650; letter-spacing:-.025em; line-height:1.35; }
-.wb-heading p,.kl-page-title p { max-width:64ch; line-height:1.7; }
+.app-shell .wb-heading-icon { width:32px; height:36px; border:0; border-radius:0; background:transparent; box-shadow:none; color:var(--ui-text-muted); }
+.wb-heading { gap:12px; }
+.app-shell .wb-heading h1 { font-size:26px; font-weight:650; letter-spacing:-.025em; line-height:1.35; }
+.wb-heading p { max-width:64ch; line-height:1.7; }
 .ui-empty-state { border:0; background:transparent; box-shadow:none; gap:0; }
 .ui-empty-state h3 { font-size:16px; line-height:1.6; }
 .ui-empty-state p { margin-top:8px; font-size:13px; line-height:1.8; }
 .ui-empty-state-icon { background:var(--ui-surface-subtle); color:var(--ui-text-muted); box-shadow:none; border-radius:12px; }
 @media (min-width:1024px) {
-  :is(.wb-page,.ft-page,.knowledge-hub) { padding:32px 36px; }
+  :is(.wb-page,.ft-page) { padding:32px 36px; }
   .wb-header,.ft-page .wb-header { margin-bottom:28px; }
 }
 @media (max-width:767px) {
   .app-shell :is(.ui-button-primary,.ui-button-secondary,.ui-button-ghost,.ui-button-danger,.ui-button-success),.workbench-button { min-height:44px; }
   .workbench-button-icon { width:44px; height:44px; }
   .app-shell :is(.ui-field,.ui-textarea) { font-size:16px; }
-  .app-shell :is(.wb-heading h1,.kl-page-title h1) { font-size:23px; }
-  .app-shell :is(.wb-heading-icon,.kl-brand-mark) { width:26px; height:32px; }
+  .app-shell .wb-heading h1 { font-size:23px; }
+  .app-shell .wb-heading-icon { width:26px; height:32px; }
 }
 
 /* Generous shared controls; disclosure, rather than smaller type, saves space. */
@@ -199,18 +190,6 @@
   :root { --ui-space-section:24px; --ui-space-panel:20px; }
   .ui-select-item { min-height:44px; }
   #main-content { padding-bottom:0; }
-  #main-content .kl-library-top { padding-top:8px; }
-  #main-content .kl-collection-heading[data-scoped=false] { display:none; }
-  #main-content .kl-collection-heading[data-scoped=true] { margin-bottom:20px; }
-  #main-content .kl-collection-heading .kl-eyebrow,#main-content .kl-collection-heading h2>span { display:none; }
-  #main-content .kl-search-line { margin-bottom:20px;gap:12px; }
-  #main-content .kl-viewbar { flex-wrap:nowrap;align-items:center;gap:12px;margin-bottom:24px;padding:0;border:0; }
-  #main-content .kl-mobile-status { flex:1;min-width:0;width:auto; }
-  #main-content .kl-viewbar>.reading-actions-trigger { flex:none; }
-  #main-content .kl-library[data-managing=false] .kl-selection-line { display:none; }
-  #main-content .kl-empty { min-height:0;padding:24px 20px;gap:12px; }
-  #main-content .kl-empty-symbol { width:48px;height:48px;border-radius:12px;margin-bottom:4px; }
-  #main-content .kl-empty button { min-height:44px;margin-top:8px; }
   #main-content .rp-navigation,#main-content .rp-library-heading,#main-content .rp-result-note { display:none; }
   #main-content .rp-layout { display:block; }
   #main-content .rp-tools { margin-bottom:20px;gap:12px; }

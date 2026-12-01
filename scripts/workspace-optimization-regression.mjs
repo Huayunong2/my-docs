@@ -105,8 +105,7 @@ try{
   await page.goto(origin+"/knowledge/synthetic-0");await page.locator("#knowledge-split").waitFor();assert(Math.abs((await list.boundingBox()).width-after.width)<2);
  });
  await check("knowledge library return restores the actual internal list position",async()=>{
-  await page.goto(origin+"/knowledge");await page.locator(".kl-card-link").nth(6).waitFor();
-  const link=page.locator(".kl-card-link").nth(6);await link.scrollIntoViewIfNeeded();
+  await page.goto(origin+"/knowledge");const link=page.locator(".kl-card-link").nth(15);await link.waitFor();await link.scrollIntoViewIfNeeded();
   const position=await page.locator(".kl-library-scroll").evaluate(e=>e.scrollTop);assert(position>100);
   const selectedId=await link.getAttribute("data-card-id");await link.click();await page.locator(".kl-reading").waitFor();
   await page.getByRole("button",{name:"返回知识库",exact:true}).click();
@@ -139,6 +138,7 @@ try{
  const luminance=color=>color.map(c=>{c/=255;return c<=.04045?c/12.92:((c+.055)/1.055)**2.4;}).reduce((n,c,i)=>n+c*[.2126,.7152,.0722][i],0);
  const background=luminance(rgb("--ui-surface"));const ratios=Object.fromEntries(["--ui-text","--ui-text-muted","--ui-text-subtle"].map(role=>{const text=luminance(rgb(role));return [role,(Math.max(text,background)+.05)/(Math.min(text,background)+.05)];}));probe.remove();return ratios;
  });assert(Object.values(contrast).every(value=>value>=4.5),`text contrast ${theme}: ${JSON.stringify(contrast)}`);assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),`overflow ${width} ${theme}`);await page.screenshot({path:`${out}/knowledge-${width}-${theme}.png`});if(width===390&&theme==="dark"){
+ assert.equal(await page.locator(".kl-reading").evaluate(e=>getComputedStyle(e).backgroundImage),"none","mobile reading surface stays opaque with a wallpaper selected");
  const main=await page.locator("#main-content").boundingBox(),nav=await page.locator(".shell-mobile-nav").boundingBox();assert(main.y+main.height<=nav.y+1,"reading viewport ends above bottom navigation");assert(await page.locator("#ai-task-launcher").isHidden(),"idle mobile launcher does not cover text");assert(await page.locator(".kl-page-header").isHidden());assert(await page.locator(".kl-detail-tabs").isHidden());
  await page.getByRole("button",{name:"知识操作",exact:true}).click();await page.getByRole("button",{name:"编辑知识",exact:true}).click();await page.getByLabel("知识标题",{exact:true}).waitFor();await page.getByRole("button",{name:"知识操作",exact:true}).click();await page.getByRole("button",{name:"阅读正文",exact:true}).click();await page.locator(".kl-reading").waitFor();
  await page.getByRole("button",{name:"打开更多入口",exact:true}).click();await page.getByRole("button",{name:"AI 用量与任务",exact:true}).click();await page.getByRole("dialog",{name:/AI 使用情况/}).waitFor();assert(await page.locator(".ko-task-overlay").isVisible());const sheet=await page.locator(".ko-task-dialog").boundingBox();assert(sheet.x===0&&Math.abs(sheet.width-width)<2&&Math.abs(sheet.y+sheet.height-1000)<2,"mobile AI is an edge-to-edge bottom sheet");await page.screenshot({path:out+"/ai-usage-mobile-dark.png"});await page.keyboard.press("Escape");await page.getByRole("dialog",{name:/AI 使用情况/}).waitFor({state:"hidden"});assert(await page.getByRole("button",{name:"打开更多入口",exact:true}).evaluate(e=>e===document.activeElement),"closing AI sheet returns focus to mobile navigation");

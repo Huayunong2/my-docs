@@ -1,7 +1,7 @@
 import { Input, Textarea } from "./ui/reading-surface";
 import { Checkbox } from "./ui/checkbox";
 import CandidateOrganizer from "./knowledge/CandidateOrganizer";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import CodeMirror from "@uiw/react-codemirror";
 import { json } from "@codemirror/lang-json";
@@ -165,6 +165,7 @@ export default function KnowledgeImportDialog({
   spaces,
   onImported,
   onOpenSettings,
+  returnFocusRef,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -174,11 +175,11 @@ export default function KnowledgeImportDialog({
     skipped: number;
   }) => void | Promise<void>;
   onOpenSettings?: () => void;
+  returnFocusRef: RefObject<HTMLElement | null>;
 }) {
   const [entryStep, setEntryStep] = useState<"choose" | "content">("choose");
   const [manualReview, setManualReview] = useState(false);
   const [closeRequested, setCloseRequested] = useState(false);
-  const openerRef = useRef<HTMLElement | null>(null);
   const [mode, setMode] = useState<ImportMode>("ai");
   const [manualFormat, setManualFormat] = useState<ManualFormat>("json");
   const [manualRaw, setManualRaw] = useState("");
@@ -746,12 +747,10 @@ export default function KnowledgeImportDialog({
         <Dialog.Overlay className="knowledge-import-dialog-overlay ui-overlay fixed inset-0 z-[80]" />
         <Dialog.Content
           className="wb-modal ki-dialog knowledge-import-dialog-surface ui-modal-surface"
-          onOpenAutoFocus={() => {
-            openerRef.current = document.activeElement as HTMLElement;
-          }}
           onCloseAutoFocus={(event) => {
+            if (!returnFocusRef.current?.isConnected) return;
             event.preventDefault();
-            openerRef.current?.focus();
+            returnFocusRef.current.focus({ preventScroll: true });
           }}
         >
           <header className="ki-header">

@@ -1,5 +1,5 @@
 import { Input, Textarea } from "./ui/reading-surface";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type RefObject } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   Archive,
@@ -42,10 +42,12 @@ export default function SpaceManagerDialog({
   open,
   onOpenChange,
   onSpacesChanged,
+  returnFocusRef,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSpacesChanged?: (spaces: api.KnowledgeProject[], change?: SpaceChange) => void;
+  returnFocusRef: RefObject<HTMLElement | null>;
 }) {
   const [spaces, setSpaces] = useState<api.KnowledgeProject[]>([]);
   const [editingName, setEditingName] = useState<string | null>(null);
@@ -201,7 +203,13 @@ export default function SpaceManagerDialog({
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="ui-overlay fixed inset-0 z-[80] backdrop-blur-[2px] data-[state=open]:animate-fade-in" />
-        <Dialog.Content className="ui-modal-surface fixed inset-x-3 bottom-3 z-[81] w-auto max-h-[min(90dvh,720px)] overflow-y-auto p-4 outline-hidden data-[state=open]:animate-slide-up sm:left-1/2 sm:right-auto sm:top-1/2 sm:bottom-auto sm:w-[min(920px,calc(100%-2rem))] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:data-[state=open]:animate-fade-in sm:p-5">
+        <Dialog.Content
+          onCloseAutoFocus={(event) => {
+            if (!returnFocusRef.current?.isConnected) return;
+            event.preventDefault();
+            returnFocusRef.current.focus({ preventScroll: true });
+          }}
+          className="ui-modal-surface fixed inset-x-3 bottom-3 z-[81] w-auto max-h-[min(90dvh,720px)] overflow-y-auto p-4 outline-hidden data-[state=open]:animate-slide-up sm:left-1/2 sm:right-auto sm:top-1/2 sm:bottom-auto sm:w-[min(920px,calc(100%-2rem))] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:data-[state=open]:animate-fade-in sm:p-5">
           <div className="flex items-start justify-between gap-4">
             <div className="flex min-w-0 items-start gap-3">
               <span className="ui-status-accent flex h-10 w-10 shrink-0 items-center justify-center rounded-xl">

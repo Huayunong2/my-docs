@@ -1,17 +1,18 @@
 import DatePickerPopover from "./ui/date-picker";
 import { Input, Textarea } from "./ui/reading-surface";
+import { Button, IconButton } from "./ui/button";
 import { useReadingScroll } from "../lib/useReadingScroll";
 import { useEffect, useMemo, useRef, useState } from "react";
 import KnowledgeLibrary, { type LibraryFilter } from "./knowledge/KnowledgeLibrary";
 import ReadingActions from "./workspace/ReadingActions";
 import KnowledgeReader from "./knowledge/KnowledgeReader";
+import RelatedKnowledgeField, { useRelatedKnowledgeLabels } from "./knowledge/RelatedKnowledgeField";
 import "./knowledge/knowledge.css";
 import { Link } from "@tanstack/react-router";
 import CodeMirror from "@uiw/react-codemirror";
 import { EditorView } from "@codemirror/view";
 import { markdown } from "@codemirror/lang-markdown";
 import { Line, LineChart, ResponsiveContainer, Tooltip } from "recharts";
-import { Command } from "cmdk";
 import {
   ArrowLeft,
   BookOpen,
@@ -27,6 +28,7 @@ import {
   FileText,
   Folder,
   FolderCog,
+  Link2,
   MoreHorizontal,
   Plus,
   Search,
@@ -312,7 +314,7 @@ export default function KnowledgePage({
   initialView?: KnowledgeView;
   initialPage?: number;
   onSearchParamsChange?: (patch: Record<string, unknown>) => void;
-  onOpenCard?: (cardId: string) => void;
+  onOpenCard?: (cardId: string, fromRelation?: boolean) => void;
   onNewCard?: () => void;
   onBackToList?: () => void;
   backLabel?: string;
@@ -322,8 +324,6 @@ export default function KnowledgePage({
   const [cards, setCards] = useState<KnowledgeCard[]>([]);
   const [detailCard, setDetailCard] = useState<KnowledgeCard | null>(null);
   const [summary, setSummary] = useState<api.KnowledgeSummary>({ total: 0, draft: 0, confirmed: 0, outdated: 0, missing_source: 0, missing_project: 0, missing_tags: 0, short_content: 0 });
-  const [relatedCards, setRelatedCards] = useState<KnowledgeCard[]>([]);
-  const [relatedSearchCards, setRelatedSearchCards] = useState<KnowledgeCard[]>([]);
   const [duplicateCards, setDuplicateCards] = useState<KnowledgeCard[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -353,11 +353,20 @@ export default function KnowledgePage({
   const [batchValue, setBatchValue] = useState("");
   const [readerTab, setReaderTab] = useState<"read" | "edit" | "review">(initialView === "detail" && !initialCardId ? "edit" : "read");
   const [focused, setFocused] = useState(false);
+  const [relationsOpen, setRelationsOpen] = useState(false);
   const [sourceExpanded, setSourceExpanded] = useState(false);
   const [detailError, setDetailError] = useState("");
   const [detailReload, setDetailReload] = useState(0);
 
   const sheetReturnFocusRef = useRef<HTMLElement | null>(null);
+  const libraryMenuTrigger = useRef<HTMLButtonElement>(null);
+  const libraryDialogReturnFocus = useRef<HTMLElement | null>(null);
+  const afterLibraryOverlayClose = useRef<(() => void) | null>(null);
+  const runLibraryOverlayAction = () => {
+    const action = afterLibraryOverlayClose.current;
+    afterLibraryOverlayClose.current = null;
+    if (action) window.setTimeout(action, 0);
+  };
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [mobileBatchOpen, setMobileBatchOpen] = useState(false);
   const [density, setDensity] = useState<KnowledgeDensity>(() => {
@@ -383,7 +392,6 @@ export default function KnowledgePage({
   const [organizeOpen, setOrganizeOpen] = useState(false);
   const [recoverableDraft, setRecoverableDraft] = useState<StoredKnowledgeDraft | null>(null);
   const [draftRelatedIds, setDraftRelatedIds] = useState<string[]>([]);
-  const [relatedQuery, setRelatedQuery] = useState("");
   const [reviewHistory, setReviewHistory] = useState<api.ReviewHistoryEntry[]>([]);
   const autoSaveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const draftStorageTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -396,13 +404,13 @@ export default function KnowledgePage({
   const cardListRequestRef = useRef(0);
   const sourceRequestRef = useRef(0);
   const sourceTriggerRef = useRef<HTMLButtonElement>(null);
-  const relatedSearchRequestRef = useRef(0);
   const duplicateSearchRequestRef = useRef(0);
   const { confirm, dialog } = useConfirmDialog();
   const queryClient = useQueryClient();
   const isNewRoute = initialView === "detail" && !initialCardId;
   const invalidateKnowledgeQueries = () => Promise.all([
     queryClient.invalidateQueries({ queryKey: api.knowledgeQueryKeys.cardsRoot }),
+    queryClient.invalidateQueries({ queryKey: api.knowledgeQueryKeys.labelsRoot }),
     queryClient.invalidateQueries({ queryKey: api.knowledgeQueryKeys.summaryRoot }),
   ]);
   const invalidateKnowledgeMetadata = () => Promise.all([
@@ -1199,8 +1207,13 @@ export default function KnowledgePage({
     updateDraft({ projectsText: parsedProjects.filter((item) => item !== project).join(", ") });
   };
 
-  const openSpaceManager = () => {
+  const openSpaceManager = (origin = document.activeElement) => {
+    libraryDialogReturnFocus.current = origin instanceof HTMLElement ? origin : null;
     setSpaceManagerOpen(true);
+  };
+  const openImport = (origin = document.activeElement) => {
+    libraryDialogReturnFocus.current = origin instanceof HTMLElement ? origin : null;
+    setImportOpen(true);
   };
 
   const handleSpacesChanged = (
@@ -1249,6 +1262,7 @@ export default function KnowledgePage({
     setNotice("");
     setSaveState("idle");
     setOrganizeOpen(false);
+    setRelationsOpen(false);
     setSourceDetailOpen(false);
     setSourceReview(null);
     if (stored && !canRestoreDirectly && hasDraftInput(stored.draft)) {
@@ -1277,7 +1291,7 @@ export default function KnowledgePage({
     }
   };
 
-  const openCard = (card: KnowledgeCard) => {
+  const openCard = (card: api.KnowledgeCardLabel | KnowledgeCard, fromRelation = false) => {
     const open = async () => {
       if (dirty) {
         if (selectedId) {
@@ -1300,12 +1314,23 @@ export default function KnowledgePage({
           discardStoredDraft(null);
         }
       }
+      if (fromRelation && onOpenCard) {
+        onOpenCard(card.id, true);
+        return;
+      }
       if (selectedId !== card.id) {
-        try { const full=card.content_is_summary ? await api.getKnowledgeCard(card.id) : card;selectCard(full); }
-        catch(e){setDetailError(api.getErrorMessage(e));return;}
+        try {
+          const full = "content" in card && !card.content_is_summary ? card : await api.getKnowledgeCard(card.id);
+          selectCard(full);
+        } catch (e) {
+          const message = api.getErrorMessage(e);
+          if (fromRelation) toast.error(`无法打开关联知识：${message}`);
+          else setDetailError(message);
+          return;
+        }
       }
       setMobileView("detail");
-      onOpenCard?.(card.id);
+      onOpenCard?.(card.id, fromRelation);
     };
     void open();
   };
@@ -1357,60 +1382,14 @@ export default function KnowledgePage({
     [draftRelatedIds, incomingRelatedIds],
   );
 
-  const relatedChips = useMemo(
-    () => relatedDisplayIds
-      .map((id) => cards.find((card) => card.id === id) || relatedCards.find((card) => card.id === id))
-      .filter((card): card is KnowledgeCard => !!card),
-    [cards, relatedDisplayIds, relatedCards]
-  );
-
-  const relatedCandidates = useMemo(() => {
-    return relatedSearchCards
-      .filter((card) => card.id !== selectedId && !relatedDisplayIds.includes(card.id))
-      .slice(0, 8);
-  }, [relatedDisplayIds, relatedSearchCards, selectedId]);
-
-  useEffect(() => {
-    const ids = relatedDisplayIds.filter((id) => !cards.some((card) => card.id === id));
-    if (!ids.length) {
-      setRelatedCards([]);
-      return;
-    }
-    let cancelled = false;
-    Promise.all(ids.map((id) => queryClient.fetchQuery({
-      queryKey: api.knowledgeQueryKeys.card(id),
-      queryFn: ({ signal }) => api.getKnowledgeCard(id, { signal }),
-      staleTime: knowledgeQueryStaleTime,
-    }).catch(() => null)))
-      .then((items) => {
-        if (!cancelled) setRelatedCards(items.filter((card): card is KnowledgeCard => !!card));
-      });
-    return () => { cancelled = true; };
-  }, [cards, queryClient, relatedDisplayIds]);
-
-  useEffect(() => {
-    const search = relatedQuery.trim();
-    const requestId = ++relatedSearchRequestRef.current;
-    if (!search) {
-      setRelatedSearchCards([]);
-      return;
-    }
-    setRelatedSearchCards([]);
-    const timer = setTimeout(() => {
-      void queryClient.fetchQuery({
-        queryKey: api.knowledgeQueryKeys.cards({ q: search, sort: "updated", page: "1", pageSize: "8" }),
-        queryFn: ({ signal }) => api.queryKnowledgeCards({ summary:true, q: search, sort: "updated", page: 1, page_size: 8 }, { signal }),
-        staleTime: knowledgeQueryStaleTime,
-      })
-        .then((result) => {
-          if (requestId === relatedSearchRequestRef.current) setRelatedSearchCards(result.cards);
-        })
-        .catch(() => {
-          if (requestId === relatedSearchRequestRef.current) setRelatedSearchCards([]);
-        });
-    }, 220);
-    return () => clearTimeout(timer);
-  }, [queryClient, relatedQuery]);
+  const relationLabels = useRelatedKnowledgeLabels(relatedDisplayIds, readerTab !== "edit");
+  const relatedChips = (relationLabels.data ?? []).filter((label) => relatedDisplayIds.includes(label.id));
+  const changeRelatedIds = (ids: string[]) => {
+    editorGenerationRef.current += 1;
+    setDraftRelatedIds(ids);
+    setDirty(true);
+    setSaveState("idle");
+  };
 
   useEffect(() => {
     const search = draft.title.trim();
@@ -1469,7 +1448,6 @@ export default function KnowledgePage({
       setSourceError("");
       setDraftRelatedIds([]);
       setFieldErrors({});
-      setRelatedQuery("");
       setDirty(false);
       setNotice("");
       setSaveState("idle");
@@ -1502,11 +1480,13 @@ export default function KnowledgePage({
     }
     setMobileView("list");
     setFocused(false);
-    const returnId = selectedId;
-    window.setTimeout(() => {
-      const link = returnId ? document.querySelector<HTMLAnchorElement>(`[data-card-id="${CSS.escape(returnId)}"]`) : null;
-      (link || document.querySelector<HTMLInputElement>('.kl-search input'))?.focus({ preventScroll: true });
-    }, 80);
+    if (backLabel !== "返回上一条知识") {
+      const returnId = selectedId;
+      window.setTimeout(() => {
+        const link = returnId ? document.querySelector<HTMLAnchorElement>(`[data-card-id="${CSS.escape(returnId)}"]`) : null;
+        (link || document.querySelector<HTMLInputElement>('.kl-search input'))?.focus({ preventScroll: true });
+      }, 80);
+    }
     if (onBackToList) onBackToList();
     else onNavigate("knowledge");
   };
@@ -1965,7 +1945,7 @@ export default function KnowledgePage({
     : hasSearchFilters
       ? { label: "清除筛选", onClick: resetFilters }
       : activeStatus === "draft"
-        ? { label: "导入知识条目", onClick: () => setImportOpen(true) }
+        ? { label: "导入知识条目", onClick: () => openImport() }
         : activeStatus === "all"
           ? { label: "新建知识条目", onClick: startNew }
           : { label: "查看全部知识条目", onClick: () => changeStatus("all") };
@@ -1986,21 +1966,56 @@ export default function KnowledgePage({
   if (typeFilter) libraryFilters.push({ label: `类型：${typeLabels[typeFilter as KnowledgeCardType]}`, onRemove: () => changeType("") });
   if (usageFilter) libraryFilters.push({ label: "从未打开", onRemove: () => changeUsage("") });
   if (qualityFilter) libraryFilters.push({ label: qualityOptions.find(([value]) => value === qualityFilter)?.[1] || qualityFilter, onRemove: () => changeQuality("") });
-  const detailScroll=useReadingScroll(`${selectedId}:${readerTab}`);
+  const focusToggleRef = useRef<HTMLButtonElement>(null);
+  const restoreFocusToggle = useRef(false);
+  const toggleFocused = () => {
+    restoreFocusToggle.current = true;
+    setFocused((value) => !value);
+  };
   useEffect(() => {
-    if (window.matchMedia("(max-width: 1023px)").matches) {
-      document.getElementById("main-content")?.scrollTo({ top: 0 });
+    if (restoreFocusToggle.current && focusToggleRef.current) {
+      restoreFocusToggle.current = false;
+      focusToggleRef.current.focus({ preventScroll: true });
     }
+  }, [focused]);
+
+  const relationEditorRequested = useRef(false);
+  const readingScope = readerTab === "read" && selectedId ? `knowledge-reader:${api.getServerUrl()}:${selectedId}` : undefined;
+  const detailScroll = useReadingScroll(`${selectedId}:${readerTab}`, readingScope, detailVisible && !awaitingDetail, isMobile);
+  const openRelated = (card: api.KnowledgeCardLabel) => {
+    if (readerTab === "read") detailScroll.rememberSelection(card.id);
+    openCard(card, true);
+  };
+  const editRelations = () => {
+    relationEditorRequested.current = true;
+    setRelationsOpen(true);
+    setReaderTab("edit");
+  };
+  useEffect(() => {
     if (!detailVisible || awaitingDetail) return;
     const frame = window.requestAnimationFrame(() => {
-      document.getElementById(readerTab === "read" ? "knowledge-reading-title" : readerTab === "edit" ? "knowledge-card-title" : "knowledge-review-panel")?.focus({ preventScroll: true });
+      if (readerTab === "edit" && relationEditorRequested.current) {
+        relationEditorRequested.current = false;
+        const field = document.querySelector<HTMLInputElement>("#knowledge-relations-editor input") ?? document.getElementById("knowledge-relations-editor-toggle");
+        field?.focus();
+        return;
+      }
+      const title = document.getElementById(readerTab === "read" ? "knowledge-reading-title" : readerTab === "edit" ? "knowledge-card-title" : "knowledge-review-panel");
+      const related = readerTab === "read" && detailScroll.selected
+        ? title?.closest("article")?.querySelector<HTMLElement>(`[data-related-card="${CSS.escape(detailScroll.selected)}"]`)
+        : null;
+      (related ?? title)?.focus({ preventScroll: true });
     });
     return () => window.cancelAnimationFrame(frame);
   }, [selectedId, readerTab, detailVisible, awaitingDetail]);
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
-      if (!detailVisible || event.isComposing || event.defaultPrevented || document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return;
-      if (event.key === "Escape") { event.preventDefault(); void closeMobileDetail(); }
+      if (!detailVisible || event.isComposing || event.defaultPrevented || document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]:not(.kr-results)')) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        if (readerTab === "read" && focused && window.matchMedia("(min-width: 1280px)").matches) toggleFocused();
+        else void closeMobileDetail();
+      }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s" && readerTab === "edit") {
         event.preventDefault();
         if (!saving && saveState !== "saving") void (selectedId ? retrySaveDraft() : saveNewCard());
@@ -2008,22 +2023,34 @@ export default function KnowledgePage({
     };
     window.addEventListener("keydown", keydown);
     return () => window.removeEventListener("keydown", keydown);
-  }, [detailVisible, readerTab, saving, saveState, selectedId, draft, dirty]);
+  }, [detailVisible, readerTab, saving, saveState, selectedId, draft, dirty, focused]);
   return (
     <div className="knowledge-hub" data-detail={detailVisible} data-reader-tab={readerTab}>
-      <header className="kl-page-header">
+      <header className="kl-page-header" hidden={detailVisible}>
         <div className="kl-page-title">
-          <span className="kl-brand-mark">
-            <BookMarked size={23} strokeWidth={1.6} />
-          </span>
-          <div>
-            <h1>知识</h1>
-          </div>
+          <span className="kl-brand-mark" aria-hidden="true"><BookMarked size={23} strokeWidth={1.7} /></span>
+          <h1>知识库</h1>
         </div>
-        <div className="kl-page-actions"><ReadingActions label="知识库操作" actions={[
-          { id: "import", label: "导入知识", icon: <Upload size={17}/>, onSelect: () => setImportOpen(true) },
-          { id: "new", label: "新建条目", icon: <Plus size={17}/>, variant: "primary", onSelect: startNew },
-        ]}/></div>
+        <div className="kl-page-actions">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button ref={libraryMenuTrigger} size="icon" aria-label="知识库操作">
+                <MoreHorizontal size={20} />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" onCloseAutoFocus={runLibraryOverlayAction}>
+              <DropdownMenuItem onSelect={() => { afterLibraryOverlayClose.current = () => openImport(libraryMenuTrigger.current); }}>
+                <Upload size={16} />导入知识
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => { afterLibraryOverlayClose.current = () => openSpaceManager(libraryMenuTrigger.current); }}>
+                <FolderCog size={16} />管理空间
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem asChild><Link to="/knowledge/trash"><Trash2 size={16} />知识回收站</Link></DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <Button variant="primary" onClick={startNew}><Plus size={18} />新建条目</Button>
+        </div>
       </header>
       {error && (
         <div
@@ -2077,7 +2104,8 @@ export default function KnowledgePage({
           side={isMobile ? "bottom" : "right"}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            sheetReturnFocusRef.current?.focus();
+            sheetReturnFocusRef.current?.focus({ preventScroll: true });
+            runLibraryOverlayAction();
           }}
           className="kl-filter-sheet px-0 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]"
         >
@@ -2161,8 +2189,8 @@ export default function KnowledgePage({
                   <button
                     type="button"
                     onClick={() => {
+                      afterLibraryOverlayClose.current = () => openSpaceManager(sheetReturnFocusRef.current);
                       setMobileFiltersOpen(false);
-                      openSpaceManager();
                     }}
                     className="ui-button-ghost h-11 min-h-11 gap-1 px-1.5 text-[11px] md:h-8 md:min-h-8"
                   >
@@ -2404,7 +2432,8 @@ export default function KnowledgePage({
           side={isMobile ? "bottom" : "right"}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            sheetReturnFocusRef.current?.focus();
+            sheetReturnFocusRef.current?.focus({ preventScroll: true });
+            runLibraryOverlayAction();
           }}
           className="kl-filter-sheet px-0 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]"
         >
@@ -2661,7 +2690,6 @@ export default function KnowledgePage({
 
       <KnowledgeLibrary
         cards={sortedCards}
-        summary={summary}
         spaces={projectCounts}
         tags={tagCounts}
         total={totalCards}
@@ -2679,6 +2707,7 @@ export default function KnowledgePage({
         page={page}
         pageCount={pageCount}
         detailVisible={detailVisible}
+        editing={readerTab === "edit"}
         focused={focused}
         onStatus={changeStatus}
         onProject={changeProject}
@@ -2704,7 +2733,7 @@ export default function KnowledgePage({
         onDelete={(card) => void deleteCards([card.id])}
         onPage={changePage}
         onNew={startNew}
-        onManageSpaces={openSpaceManager}
+        onManageSpaces={() => openSpaceManager()}
         emptyTitle={emptyStateTitle}
         emptyDescription={emptyStateDescription}
         emptyAction={emptyStateAction}
@@ -2802,9 +2831,43 @@ export default function KnowledgePage({
                 <ArrowLeft size={16} />
                 <span>{backLabel}</span>
               </button>
-              <div>
+              <div
+                className="kl-detail-tabs"
+                role="group"
+                aria-label="知识条目视图"
+              >
+                <button
+                  type="button"
+                  aria-pressed={readerTab === "read"}
+                  disabled={!selectedId || awaitingDetail}
+                  onClick={() => setReaderTab("read")}
+                >
+                  <BookOpen size={15} />
+                  阅读
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={readerTab === "edit"}
+                  disabled={awaitingDetail}
+                  onClick={() => setReaderTab("edit")}
+                >
+                  <PencilLine size={15} />
+                  编辑
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={readerTab === "review"}
+                  disabled={!selectedId || awaitingDetail}
+                  onClick={() => setReaderTab("review")}
+                >
+                  <CheckCircle2 size={15} />
+                  复习
+                </button>
+              </div>
+              <div className="kl-detail-tools">
                 <span
                   className="kl-save-state"
+                  data-quiet={readerTab !== "edit" && !dirty && !saving && saveState !== "error"}
                   data-error={saveState === "error"}
                   role="status"
                 >
@@ -2815,7 +2878,7 @@ export default function KnowledgePage({
                     {id:"read",label:"阅读正文",icon:<BookOpen size={16}/>,disabled:!selectedId || awaitingDetail,onSelect:()=>setReaderTab("read")},
                     {id:"edit",label:"编辑知识",icon:<PencilLine size={16}/>,disabled:awaitingDetail,onSelect:()=>setReaderTab("edit")},
                     {id:"review",label:"复习题与进度",icon:<CheckCircle2 size={16}/>,disabled:!selectedId || awaitingDetail,onSelect:()=>setReaderTab("review")},
-                    {id:"import",label:"导入知识",icon:<Upload size={16}/>,onSelect:()=>setImportOpen(true)},
+                    {id:"import",label:"导入知识",icon:<Upload size={16}/>,onSelect:openImport},
                     {id:"new",label:"新建条目",icon:<Plus size={16}/>,onSelect:startNew},
                     ...(selectedId ? [
                       ...(draft.status === "draft" ? [{id:"confirm",label:"确认沉淀",onSelect:()=>void updateStatus("confirmed")}] : []),
@@ -2825,49 +2888,57 @@ export default function KnowledgePage({
                   ]}/>
 
                 </div>
-                <button
-                  type="button"
-                  className="kl-icon kl-focus-button"
-                  onClick={() => setFocused((value) => !value)}
-                  aria-label={focused ? "退出专注阅读" : "专注阅读"}
-                  title={focused ? "退出专注阅读" : "专注阅读"}
-                >
-                  {focused ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
-                </button>
+                  {selectedId && (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <IconButton
+                          className="kl-desktop-entry-menu"
+                          variant="ghost"
+                          label="当前条目更多操作"
+                          disabled={saving}
+                        >
+                          <MoreHorizontal size={18} />
+                        </IconButton>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        <DropdownMenuItem
+                          onSelect={() =>
+                            void updateStatus(
+                              draft.status === "outdated"
+                                ? "confirmed"
+                                : "outdated",
+                            )
+                          }
+                        >
+                          {draft.status === "outdated"
+                            ? "恢复为已确认"
+                            : "标记为过时"}
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem
+                          onSelect={() => void deleteCards()}
+                          className="text-[var(--ui-danger-text)]"
+                        >
+                          <Trash2 size={14} />
+                          移入回收站
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  )}
+                {readerTab === "read" && (
+                  <Button
+                    ref={focusToggleRef}
+                    variant="ghost"
+                    size="icon"
+                    className="kl-focus-button"
+                    onClick={toggleFocused}
+                    aria-label={focused ? "退出专注阅读" : "专注阅读"}
+                    title={focused ? "退出专注阅读" : "专注阅读"}
+                  >
+                    {focused ? <Minimize2 size={17} /> : <Maximize2 size={17} />}
+                  </Button>
+                )}
               </div>
-            </div>
-            <div
-              className="kl-detail-tabs"
-              role="group"
-              aria-label="知识条目视图"
-            >
-              <button
-                type="button"
-                aria-pressed={readerTab === "read"}
-                disabled={!selectedId || awaitingDetail}
-                onClick={() => setReaderTab("read")}
-              >
-                <BookOpen size={15} />
-                阅读
-              </button>
-              <button
-                type="button"
-                aria-pressed={readerTab === "edit"}
-                disabled={awaitingDetail}
-                onClick={() => setReaderTab("edit")}
-              >
-                <PencilLine size={15} />
-                编辑
-              </button>
-              <button
-                type="button"
-                aria-pressed={readerTab === "review"}
-                disabled={!selectedId || awaitingDetail}
-                onClick={() => setReaderTab("review")}
-              >
-                <CheckCircle2 size={15} />
-                复习
-              </button>
             </div>
             <div className="kl-detail-scroll" ref={detailScroll.attach} onScroll={detailScroll.onScroll}>
               {validationEntries.length > 0 && (
@@ -2985,6 +3056,10 @@ export default function KnowledgePage({
                         ...payloadFromDraft(draft, draftRelatedIds),
                       }}
                       related={relatedChips}
+                      relatedLoading={relatedDisplayIds.length > 0 && relationLabels.isPending}
+                      relatedError={relationLabels.isError}
+                      onRetryRelated={() => void relationLabels.refetch()}
+                      onManageRelations={editRelations}
                       sourceLabel={
                         hasManualKnowledgeSource(draft)
                           ? "手动来源片段"
@@ -3001,7 +3076,7 @@ export default function KnowledgePage({
                         openSource();
                       }}
                       onEdit={() => setReaderTab("edit")}
-                      onOpen={openCard}
+                      onOpen={openRelated}
                       onWikiLink={onWikiLink}
                     />
                   )}
@@ -3048,6 +3123,31 @@ export default function KnowledgePage({
                             </p>
                           )}
                         </div>
+                        <details
+                          className="kl-relations-editor"
+                          open={relationsOpen}
+                          onToggle={(event) => setRelationsOpen(event.currentTarget.open)}
+                        >
+                          <summary id="knowledge-relations-editor-toggle">
+                            <Link2 size={16} aria-hidden="true" />
+                            <span>关联知识</span>
+                            {relatedDisplayIds.length > 0 && <small>{relatedDisplayIds.length} 条</small>}
+                            <ChevronDown className="kl-disclosure-icon" size={15} aria-hidden="true" />
+                          </summary>
+                          {relationsOpen && (
+                            <div id="knowledge-relations-editor">
+                              <RelatedKnowledgeField
+                                key={selectedId ?? "new"}
+                                ids={draftRelatedIds}
+                                incomingIds={incomingRelatedIds}
+                                exclude={selectedId ?? undefined}
+                                onChange={changeRelatedIds}
+                                onOpenIncoming={openRelated}
+                                hideHeading
+                              />
+                            </div>
+                          )}
+                        </details>
                         <div>
                           <div
                             id="knowledge-card-content-label"
@@ -3105,15 +3205,17 @@ export default function KnowledgePage({
                             onClick={() => setOrganizeOpen((open) => !open)}
                             aria-expanded={organizeOpen}
                             aria-controls="knowledge-card-organization"
-                            className="flex w-full items-center justify-between gap-3 text-left"
+                            className="flex min-h-11 w-full items-center justify-between gap-3 text-left"
                           >
                             <span className="min-w-0">
-                              <span className="block text-xs font-semibold text-[var(--ui-text)]">
+                              <span className="block text-sm font-semibold text-[var(--ui-text)]">
                                 整理知识条目
                               </span>
-                              <span className="mt-1 block truncate text-[11px] text-[var(--ui-text-subtle)]">
-                                {organizeSummary}
-                              </span>
+                              {!organizeOpen && (
+                                <span title={organizeSummary} className="mt-1 block truncate text-xs text-[var(--ui-text-muted)]">
+                                  {organizeSummary}
+                                </span>
+                              )}
                             </span>
                             <ChevronDown
                               size={15}
@@ -3183,53 +3285,50 @@ export default function KnowledgePage({
                                     </span>
                                   )}
                                 </div>
-                                <div className="ui-token-input max-h-32 overflow-y-auto pr-1">
-                                  {parsedTags.map((tag) => (
-                                    <button
-                                      key={tag}
-                                      type="button"
-                                      onClick={() => removeTag(tag)}
-                                      className="ui-chip border-[var(--ui-selected-border)] bg-[var(--ui-surface-selected)] text-[var(--ui-accent-text)] hover:bg-[var(--ui-surface-hover)]"
-                                      title="点击移除标签"
-                                      aria-label={`移除标签：${tag}`}
-                                    >
-                                      #{tag} <X size={12} />
-                                    </button>
-                                  ))}
-                                  <Input
-                                    id="knowledge-card-tags"
-                                    value={tagInput}
-                                    onChange={(e) =>
-                                      setTagInput(e.target.value)
+                                {parsedTags.length > 0 && (
+                                  <div className="kl-selected-tokens">
+                                    {parsedTags.map((tag) => (
+                                      <Button
+                                        key={tag}
+                                        variant="ghost"
+                                        className="kl-token-chip"
+                                        onClick={() => removeTag(tag)}
+                                        aria-label={`移除标签：${tag}`}
+                                      >
+                                        <span>#{tag}</span><X size={14} aria-hidden="true" />
+                                      </Button>
+                                    ))}
+                                  </div>
+                                )}
+                                <Input
+                                  id="knowledge-card-tags"
+                                  value={tagInput}
+                                  onChange={(e) =>
+                                    setTagInput(e.target.value)
+                                  }
+                                  onKeyDown={(e) => {
+                                    if (
+                                      !e.nativeEvent.isComposing &&
+                                      e.keyCode !== 229 &&
+                                      (e.key === "Enter" || e.key === ",")
+                                    ) {
+                                      e.preventDefault();
+                                      addTag();
                                     }
-                                    onKeyDown={(e) => {
-                                      if (
-                                        !e.nativeEvent.isComposing &&
-                                        e.keyCode !== 229 &&
-                                        (e.key === "Enter" || e.key === ",")
-                                      ) {
-                                        e.preventDefault();
-                                        addTag();
-                                      }
-                                      if (
-                                        e.key === "Backspace" &&
-                                        !tagInput &&
-                                        parsedTags.length
-                                      ) {
-                                        removeTag(
-                                          parsedTags[parsedTags.length - 1],
-                                        );
-                                      }
-                                    }}
-                                    onBlur={() => addTag()}
-                                    placeholder={
+                                    if (
+                                      e.key === "Backspace" &&
+                                      !tagInput &&
                                       parsedTags.length
-                                        ? "添加标签"
-                                        : "添加标签"
+                                    ) {
+                                      removeTag(
+                                        parsedTags[parsedTags.length - 1],
+                                      );
                                     }
-                                    className="h-8 min-w-[120px] flex-1 border-0 bg-transparent px-1 text-sm text-[var(--ui-text)] outline-hidden placeholder:text-[var(--ui-text-subtle)]"
-                                  />
-                                </div>
+                                  }}
+                                  onBlur={() => addTag()}
+                                  placeholder="添加标签"
+                                  className="ui-field kl-organization-input h-11 min-w-0"
+                                />
                                 {tagSuggestions.length > 0 && (
                                   <div className="mt-2 flex flex-wrap items-center gap-1.5">
                                     <span className="text-[11px] text-[var(--ui-text-subtle)]">
@@ -3250,105 +3349,43 @@ export default function KnowledgePage({
                               </div>
                               <div>
                                 <div className="mb-1.5 flex items-center justify-between gap-2">
-                                  <div className="ui-section-kicker">
+                                  <label htmlFor="knowledge-card-space" className="ui-section-kicker">
                                     空间（主题或项目）
-                                  </div>
+                                  </label>
                                   {parsedProjects.length > 0 && (
-                                    <span className="text-[11px] text-[var(--ui-text-subtle)]">
+                                    <span className="text-xs text-[var(--ui-text-muted)]">
                                       已添加 {parsedProjects.length} 个
                                     </span>
                                   )}
                                 </div>
-                                <div className="ui-token-input items-start pr-1">
-                                  <div className="flex max-h-24 min-w-0 w-full flex-wrap content-start gap-1.5 overflow-y-auto">
+                                {parsedProjects.length > 0 && (
+                                  <div className="kl-selected-tokens">
                                     {parsedProjects.map((project) => (
-                                      <button
+                                      <Button
                                         key={project}
-                                        type="button"
+                                        variant="ghost"
+                                        className="kl-token-chip"
                                         onClick={() => removeProject(project)}
-                                        className="ui-chip border-[var(--ui-selected-border)] bg-[var(--ui-surface-selected)] text-[var(--ui-accent-text)] hover:bg-[var(--ui-surface-hover)]"
-                                        title="点击移除空间"
                                         aria-label={`移除空间：${project}`}
                                       >
-                                        <Folder size={12} /> {project}{" "}
-                                        <X size={12} />
-                                      </button>
+                                        <Folder size={14} aria-hidden="true" /><span>{project}</span><X size={14} aria-hidden="true" />
+                                      </Button>
                                     ))}
                                   </div>
-                                  <SpaceAutocomplete
-                                    spaces={projectCounts}
-                                    value={projectInput}
-                                    onChange={setProjectInput}
-                                    onSelect={(name) => addProject(name)}
-                                    onEnter={addProject}
-                                    onComma={addProject}
-                                    onKeyDown={(event) => {
-                                      if (
-                                        event.key === "Backspace" &&
-                                        !projectInput &&
-                                        parsedProjects.length
-                                      ) {
-                                        removeProject(
-                                          parsedProjects[
-                                            parsedProjects.length - 1
-                                          ],
-                                        );
-                                      }
-                                    }}
-                                    onBlurCommit={addProject}
-                                    placeholder="选择或输入空间"
-                                    ariaLabel="知识条目所属空间"
-                                    inputClassName="h-8 min-w-[120px] flex-1 border-0 bg-transparent px-1 pr-7 text-sm text-[var(--ui-text)] outline-hidden placeholder:text-[var(--ui-text-subtle)]"
-                                    containerClassName="basis-full min-w-0"
-                                    showIcon={false}
-                                  />
-                                </div>
-                              </div>
-                              <div>
-                                <div className="ui-section-kicker mb-1.5">
-                                  关联知识条目
-                                </div>
-                                <Command
-                                  shouldFilter={false}
-                                  className="relative"
-                                >
-                                  <Command.Input
-                                    value={relatedQuery}
-                                    onValueChange={setRelatedQuery}
-                                    placeholder="搜索并添加关联知识条目…"
-                                    aria-label="关联知识条目"
-                                    className="ui-field h-10 w-full"
-                                  />
-                                  {relatedQuery.trim() && (
-                                    <Command.List className="ui-floating-surface absolute left-0 right-0 top-full z-30 mt-1 max-h-48 overflow-y-auto rounded-xl p-1">
-                                      <Command.Empty className="px-3 py-2 text-sm text-[var(--ui-text-subtle)]">
-                                        无匹配知识条目
-                                      </Command.Empty>
-                                      {relatedCandidates.map((card) => (
-                                        <Command.Item
-                                          key={card.id}
-                                          value={card.title}
-                                          onSelect={() => {
-                                            editorGenerationRef.current += 1;
-                                            setDraftRelatedIds((ids) =>
-                                              ids.includes(card.id)
-                                                ? ids
-                                                : [...ids, card.id],
-                                            );
-                                            setRelatedQuery("");
-                                            setDirty(true);
-                                            setSaveState("idle");
-                                          }}
-                                          className="ui-command-item flex cursor-pointer items-center rounded-lg px-3 py-2 text-sm"
-                                        >
-                                          <span className="truncate">
-                                            {card.title}
-                                          </span>
-                                        </Command.Item>
-                                      ))}
-                                    </Command.List>
-                                  )}
-                                </Command>
+                                )}
+                                <SpaceAutocomplete
+                                  spaces={projectCounts}
+                                  excludedNames={parsedProjects}
+                                  value={projectInput}
+                                  onChange={setProjectInput}
+                                  onSelect={addProject}
+                                  onEnter={addProject}
+                                  onComma={addProject}
+                                  placeholder="搜索已有空间或输入名称"
+                                  ariaLabel="知识条目所属空间"
+                                  inputId="knowledge-card-space"
+                                  inputClassName="ui-field kl-organization-input h-11 pl-9"
+                                />
                               </div>
                             </div>
                           )}
@@ -3620,44 +3657,9 @@ export default function KnowledgePage({
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="ui-section-kicker">关联</span>
                                 {relatedChips.map((chip) => (
-                                  <span
-                                    key={chip.id}
-                                    className="ui-status-accent inline-flex max-w-[220px] items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium"
-                                  >
-                                    <button
-                                      type="button"
-                                      onClick={() => openCard(chip)}
-                                      className="truncate transition-colors hover:underline"
-                                    >
-                                      {chip.title}
-                                    </button>
-                                    {draftRelatedIds.includes(chip.id) ? (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          editorGenerationRef.current += 1;
-                                          setDraftRelatedIds((ids) =>
-                                            ids.filter((id) => id !== chip.id),
-                                          );
-                                          setDirty(true);
-                                          setSaveState("idle");
-                                        }}
-                                        className="text-[var(--ui-accent-text)] opacity-50 transition-opacity hover:opacity-100"
-                                        title="移除关联"
-                                        aria-label={`移除关联：${chip.title}`}
-                                      >
-                                        <X size={11} />
-                                      </button>
-                                    ) : (
-                                      <span
-                                        className="shrink-0 text-[var(--ui-accent-text)] opacity-60"
-                                        title="这是来自另一个知识条目的关联，请打开对方条目后移除"
-                                        aria-label="来自另一个知识条目的关联"
-                                      >
-                                        ↔
-                                      </span>
-                                    )}
-                                  </span>
+                                  <Button key={chip.id} variant="ghost" onClick={() => openRelated(chip)} className="kl-review-related">
+                                    {chip.title}
+                                  </Button>
                                 ))}
                               </div>
                             )}
@@ -3685,53 +3687,10 @@ export default function KnowledgePage({
                 </>
               )}
             </div>
-            {!awaitingDetail && (
+            {!awaitingDetail && (readerTab === "edit" || selectedId && draft.status === "draft") && (
               <footer className="kl-detail-footer">
-                <span>
-                  {readerTab === "edit"
-                    ? selectedId
-                      ? "修改自动保存 · Ctrl / ⌘ S 立即保存"
-                      : "先创建草稿，再确认沉淀"
-                    : "知识条目 · 持续积累与复用"}
-                </span>
+                {readerTab === "edit" && selectedId && <span>修改自动保存 · Ctrl / ⌘ S 立即保存</span>}
                 <div>
-                  {selectedId && (
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <button
-                          type="button"
-                          className="kl-icon"
-                          aria-label="当前条目更多操作"
-                          disabled={saving}
-                        >
-                          <MoreHorizontal size={18} />
-                        </button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end">
-                        <DropdownMenuItem
-                          onSelect={() =>
-                            void updateStatus(
-                              draft.status === "outdated"
-                                ? "confirmed"
-                                : "outdated",
-                            )
-                          }
-                        >
-                          {draft.status === "outdated"
-                            ? "恢复为已确认"
-                            : "标记为过时"}
-                        </DropdownMenuItem>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem
-                          onSelect={() => void deleteCards()}
-                          className="text-[var(--ui-danger-text)]"
-                        >
-                          <Trash2 size={14} />
-                          移入回收站
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  )}
                   {selectedId && draft.status === "draft" && (
                     <button
                       type="button"
@@ -3796,10 +3755,12 @@ export default function KnowledgePage({
         open={spaceManagerOpen}
         onOpenChange={setSpaceManagerOpen}
         onSpacesChanged={handleSpacesChanged}
+        returnFocusRef={libraryDialogReturnFocus}
       />
       <KnowledgeImportDialog
         open={importOpen}
         onOpenChange={setImportOpen}
+        returnFocusRef={libraryDialogReturnFocus}
         spaces={projectCounts}
         onImported={handleImported}
         onOpenSettings={() => {

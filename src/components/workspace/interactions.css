@@ -42,7 +42,7 @@
   ):active:not(:disabled) {
   scale: 0.975;
 }
-:where(.kl-card, .history-card, .ft-search-result, .rp-period) {
+:where(.history-card, .ft-search-result, .rp-period) {
   transition:
     border-color 160ms,
     background-color 160ms,
@@ -196,7 +196,7 @@
     box-shadow: 0 3px 10px
       color-mix(in srgb, var(--ui-accent-solid) 16%, transparent);
   }
-  :where(.app-shell) :is(.kl-card, .history-card, .ft-search-result):hover {
+  :where(.app-shell) :is(.history-card, .ft-search-result):hover {
     border-color: var(--ui-border-strong);
     box-shadow: 0 3px 13px rgb(0 0 0 / 0.04);
   }

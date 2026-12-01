@@ -368,3 +368,77 @@
   .ko-task-detail .ko-editor :is(input, select, textarea) { font-size: 16px; min-height: 44px; }
   .ko-reuse-controls button { min-height: 44px; }
 }
+
+
+.kr-field {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.kr-field h3, .kr-field h3 small {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.kr-field h3 {
+  color: var(--ui-text);
+  font-size: 15px;
+  font-weight: 640;
+}
+.kr-field small, .kr-field > p, .kr-feedback, .kr-pagination {
+  color: var(--ui-text-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.kr-search { display: grid; gap: 6px; min-width: 0; }
+.kr-search-input { min-height: 44px; }
+.kr-selected { min-width: 0; }
+.kr-selected li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  padding-inline: 4px;
+  border-bottom: 1px solid var(--ui-border);
+}
+.kr-selected li > div { min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
+.kr-selected li small { display: block; }
+.kr-selected li > button { flex: none; }
+.kr-results {
+  max-height: min(18rem, 45dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  border: 1px solid var(--ui-border);
+  border-radius: 8px;
+  background: var(--ui-surface);
+}
+.kr-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 56px;
+  padding: 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.kr-option > span { display: grid; gap: 2px; min-width: 0; }
+.kr-option strong { font-size: 14px; font-weight: 600; }
+.kr-option svg { flex: none; }
+.kr-excerpt {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  color: var(--ui-text-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.kr-feedback { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 8px; }
+.kr-pagination { display: flex; justify-content: flex-end; align-items: center; gap: 6px; }
+@media (max-width: 767px) {
+  .kr-field .kr-search-input { font-size: 16px; }
+}

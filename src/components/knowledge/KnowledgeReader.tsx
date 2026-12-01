@@ -1,11 +1,14 @@
 import { useMobileLayout } from "../../lib/useMobileLayout";
 import { Button } from "../ui/button";
-import {useState} from "react";
+import { useRef, useState } from "react";
 import CandidateOrganizer from "./CandidateOrganizer";
 import ReusePanel from "./ReusePanel";
 import AdditionalSources from "./AdditionalSources";
 import {
+  ArrowUpRight,
   BookOpen,
+  ChevronDown,
+  Info,
   Copy,
   ExternalLink,
   FileText,
@@ -13,7 +16,7 @@ import {
   Link2,
   PencilLine,
 } from "lucide-react";
-import type { KnowledgeCard } from "../../lib/api";
+import type { KnowledgeCard, KnowledgeCardLabel } from "../../lib/api";
 import { cardStatusLabels, cardTypeLabels } from "../../lib/cardLabels";
 import { knowledgeDate } from "../../lib/knowledgePresentation";
 import { copyText } from "../../lib/clipboard";
@@ -23,7 +26,11 @@ import { WallpaperSurface } from "../workspace/WallpaperSurface";
 
 interface Props {
   card: KnowledgeCard;
-  related: KnowledgeCard[];
+  related: KnowledgeCardLabel[];
+  relatedLoading: boolean;
+  relatedError: boolean;
+  onRetryRelated: () => void;
+  onManageRelations: () => void;
   sourceLabel: string;
   sourceState: string;
   sourceAvailable: boolean;
@@ -31,12 +38,14 @@ interface Props {
   onSource: () => void;
   onEdit: () => void;
   onUpdated:(card:KnowledgeCard)=>void;
-  onOpen: (card: KnowledgeCard) => void;
+  onOpen: (card: KnowledgeCardLabel) => void;
   onWikiLink?: (title: string) => void;
 }
 
 export default function KnowledgeReader(p: Props) {
   const mobile = useMobileLayout();
+  const relationSection = useRef<HTMLElement>(null);
+  const showRelations = p.related.length > 0 || p.relatedLoading || p.relatedError;
   const [organizing,setOrganizing]=useState(false);
   const [candidate,setCandidate]=useState(p.card);
   const copy = async () => {
@@ -70,78 +79,106 @@ export default function KnowledgeReader(p: Props) {
   </>;
   return (
     <WallpaperSurface as="article" target="knowledge.reader" className="kl-reading" aria-labelledby="knowledge-reading-title">
-      <div className="kl-reader-meta">
-        <span className="kl-type">
-          <FileText size={15} />
-          {cardTypeLabels[p.card.card_type]}
-        </span>
-        <span className="kl-status" data-status={p.card.status}>
-          <i />
-          {cardStatusLabels[p.card.status]}
-        </span>
-      </div>
-      <h2 id="knowledge-reading-title" tabIndex={-1}>
-        {p.card.title}
-      </h2>
-      {!mobile && entryInfo}
+      <header className="kl-reading-header">
+        <div className="kl-reader-meta">
+          <span className="kl-type">
+            <FileText size={15} />
+            {cardTypeLabels[p.card.card_type]}
+          </span>
+          <span className="kl-status" data-status={p.card.status}>
+            <i />
+            {cardStatusLabels[p.card.status]}
+          </span>
+          <Button variant="ghost" className="kl-relation-shortcut" onClick={() => {
+            if (!showRelations) { p.onManageRelations(); return; }
+            relationSection.current?.scrollIntoView({ block: "start" });
+            relationSection.current?.focus({ preventScroll: true });
+          }}>
+            <Link2 size={16} aria-hidden="true" />
+            {showRelations ? `关联知识${p.related.length ? ` · ${p.related.length}` : ""}` : "添加关联"}
+          </Button>
+        </div>
+        <h2 id="knowledge-reading-title" tabIndex={-1}>
+          {p.card.title}
+        </h2>
+        {!mobile && entryInfo}
+      </header>
       <div className="kl-reading-content">
         <MarkdownContent content={p.card.content} onWikiLink={p.onWikiLink} />
       </div>
-      {mobile && <details className="kl-entry-info"><summary>条目信息</summary>{entryInfo}</details>}
-      <div className="kl-reading-actions">
-        <Button onClick={copy}>
-          <Copy size={15} />
-          复制 Markdown
-        </Button>
-        <Button variant="ghost" onClick={p.onEdit}>
-          <PencilLine size={15} />
-          编辑内容
-        </Button>
-      </div>
-      {(p.card.status==="draft"||p.card.status==="outdated"||!p.card.source_excerpt||!p.card.tags.length||!p.card.projects?.length||p.card.content.trim().length<24)&&<details className="ko-organize-existing" open={organizing} onToggle={e=>setOrganizing(e.currentTarget.open)}><summary>整理与完善知识</summary>{organizing&&<CandidateOrganizer key={p.card.updated_at} existing={p.card} candidate={candidate} onChange={patch=>setCandidate(c=>({...c,...patch}))} onUpdated={p.onUpdated} onProcessed={()=>setOrganizing(false)}/>}</details>}
-      <ReusePanel key={`reuse:${p.card.id}`} cardId={p.card.id}/>
-      <AdditionalSources key={`sources:${p.card.id}`} cardId={p.card.id}/>
-      <details className="kl-reader-source" open={undefined}>
-        <summary>
-          <BookOpen size={16} />
-          <span>来源与依据</span>
-          <small>{p.sourceState}</small>
-        </summary>
-        <div>
-          <p>{p.sourceLabel}</p>
-          {p.card.source_excerpt ? (
-            <blockquote>{p.card.source_excerpt}</blockquote>
-          ) : (
-            <p className="kl-muted-note">
-              尚未附上来源片段。来源可选，可在编辑时补充。
-            </p>
-          )}
-          {p.sourceAvailable && (
-            <button
-              className="ui-button-secondary"
-              onClick={p.onSource}
-              disabled={p.sourceLoading}
-            >
-              <ExternalLink size={14} />
-              {p.sourceLoading ? "读取中…" : "打开来源原文"}
-            </button>
-          )}
+      <div className="kl-reading-resources">
+        {showRelations && (
+          <section className="kl-reading-related" ref={relationSection} aria-labelledby="knowledge-related-title" tabIndex={-1}>
+            <div className="kl-related-heading">
+              <h3 id="knowledge-related-title"><Link2 size={16} aria-hidden="true" />关联知识</h3>
+              <Button variant="ghost" onClick={p.onManageRelations}>管理关联</Button>
+            </div>
+            {p.relatedLoading && <p className="kl-muted-note" role="status">正在读取关联知识…</p>}
+            {p.relatedError && (
+              <div className="kr-feedback" role="alert">暂时无法读取关联知识。<Button variant="ghost" onClick={p.onRetryRelated}>重试读取</Button></div>
+            )}
+            {p.related.length > 0 && (
+              <ul className="kl-related-list">
+                {p.related.map((card) => (
+                  <li key={card.id}>
+                    <Button variant="ghost" data-related-card={card.id} onClick={() => p.onOpen(card)}>
+                      <span>{card.title}</span>
+                      <ArrowUpRight size={16} aria-hidden="true" />
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
+        {mobile && (
+          <details className="kl-entry-info">
+            <summary><Info size={16} />条目信息<ChevronDown size={15} className="kl-disclosure-icon" /></summary>
+            {entryInfo}
+          </details>
+        )}
+        <div className="kl-reading-actions">
+          <Button onClick={copy}>
+            <Copy size={15} />
+            复制 Markdown
+          </Button>
+          {mobile && <Button variant="ghost" onClick={p.onEdit}>
+            <PencilLine size={15} />
+            编辑内容
+          </Button>}
         </div>
-      </details>
-      {p.related.length > 0 && (
-        <section className="kl-reading-related" aria-label="关联知识">
-          <h3>
-            <Link2 size={16} />
-            关联知识
-          </h3>
-          {p.related.map((card) => (
-            <button key={card.id} onClick={() => p.onOpen(card)}>
-              <span>{card.title}</span>
-              <ExternalLink size={14} />
-            </button>
-          ))}
-        </section>
-      )}
+        {(p.card.status==="draft"||p.card.status==="outdated"||!p.card.source_excerpt||!p.card.tags.length||!p.card.projects?.length||p.card.content.trim().length<24)&&<details className="ko-organize-existing" open={organizing} onToggle={e=>setOrganizing(e.currentTarget.open)}><summary>整理与完善知识</summary>{organizing&&<CandidateOrganizer key={p.card.updated_at} existing={p.card} candidate={candidate} onChange={patch=>setCandidate(c=>({...c,...patch}))} onUpdated={p.onUpdated} onProcessed={()=>setOrganizing(false)}/>}</details>}
+        <ReusePanel key={`reuse:${p.card.id}`} cardId={p.card.id}/>
+        <AdditionalSources key={`sources:${p.card.id}`} cardId={p.card.id}/>
+        <details className="kl-reader-source">
+          <summary>
+            <BookOpen size={16} />
+            <span>来源与依据</span>
+            <small>{p.sourceState}</small>
+            <ChevronDown size={15} className="kl-disclosure-icon" />
+          </summary>
+          <div>
+            <p>{p.sourceLabel}</p>
+            {p.card.source_excerpt ? (
+              <blockquote>{p.card.source_excerpt}</blockquote>
+            ) : (
+              <p className="kl-muted-note">
+                尚未附上来源片段。来源可选，可在编辑时补充。
+              </p>
+            )}
+            {p.sourceAvailable && (
+              <button
+                className="ui-button-secondary"
+                onClick={p.onSource}
+                disabled={p.sourceLoading}
+              >
+                <ExternalLink size={14} />
+                {p.sourceLoading ? "读取中…" : "打开来源原文"}
+              </button>
+            )}
+          </div>
+        </details>
+      </div>
     </WallpaperSurface>
   );
 }

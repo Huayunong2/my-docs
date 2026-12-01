@@ -1,7 +1,7 @@
 import DatePickerPopover from "../ui/date-picker";
 import { SelectField, SelectItem } from "../ui/select";
 import { Field, Input, Textarea } from "../ui/reading-surface";
-import RelatedKnowledgeField from "./RelatedKnowledgeField";
+import RelatedKnowledgeField, { maxDeclaredRelations } from "./RelatedKnowledgeField";
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Check, GitMerge, SkipForward, Save, ArrowLeft } from "lucide-react";
@@ -104,7 +104,7 @@ export default function CandidateOrganizer(p: Props) {
             }
             const saved = await api.organizeKnowledge({ ...payload, request_id: request.current.id });
             p.onUpdated?.(saved);
-            await Promise.all([client.invalidateQueries({ queryKey: api.knowledgeQueryKeys.cardsRoot }), client.invalidateQueries({ queryKey: api.knowledgeQueryKeys.tags }), client.invalidateQueries({ queryKey: api.knowledgeQueryKeys.projects })]);
+            await Promise.all([client.invalidateQueries({ queryKey: api.knowledgeQueryKeys.cardsRoot }), client.invalidateQueries({ queryKey: api.knowledgeQueryKeys.labelsRoot }), client.invalidateQueries({ queryKey: api.knowledgeQueryKeys.tags }), client.invalidateQueries({ queryKey: api.knowledgeQueryKeys.projects })]);
             p.onProcessed();
         }
         catch (e) {
@@ -128,17 +128,17 @@ export default function CandidateOrganizer(p: Props) {
         } catch (e) { setError(api.getErrorMessage(e)); }
         finally { setBusy(false); }
     };
-    const blocked = conflict || busy || p.disabled || !p.candidate.title.trim() || !p.candidate.content.trim() || (!!target && !p.existing && !merged.trim());
+    const blocked = (target && !p.existing ? mergeRelated : related).length > maxDeclaredRelations || conflict || busy || p.disabled || !p.candidate.title.trim() || !p.candidate.content.trim() || (!!target && !p.existing && !merged.trim());
     return <section className="ko-editor" aria-label="整理候选知识">
     <div className="ko-heading"><span>{p.sourceName || "核对内容与来源"}</span><small>{checking ? "检查相似条目…" : `${similar.length} 个相似条目`}</small></div>
     <Field label="标题" value={p.candidate.title} disabled={busy} onChange={e => p.onChange({ title: e.target.value })}/>
     <div className="ko-fields"><label>类型<SelectField aria-label="类型" className="ui-field" value={p.candidate.card_type} onValueChange={e => p.onChange({ card_type: e as api.KnowledgeCardType })}>{Object.entries(cardTypeLabels).map(([v, label]) => <SelectItem key={v} value={v}>{label}</SelectItem>)}</SelectField></label><label>标签<Input className="ui-field" value={tagsText} onChange={e => { setTagsText(e.target.value); p.onChange({ tags: e.target.value.split(/[,，]/).map(t => t.trim()).filter(Boolean) }); }}/></label></div>
     <label>空间<Input className="ui-field" value={spacesText} onChange={e => { setSpacesText(e.target.value); p.onChange({ projects: e.target.value.split(/[,，]/).map(t => t.trim()).filter(Boolean) }); }}/></label>
-    {(!target||p.existing)&&<RelatedKnowledgeField ids={related} onChange={setRelated} exclude={target?.id}/>}
+    {(!target||p.existing)&&<RelatedKnowledgeField ids={related} onChange={setRelated} incomingIds={p.existing?.related_ids?.filter(id => !p.existing?.declared_related_ids?.includes(id))} exclude={target?.id} disabled={busy || p.disabled}/>}
         <label>来源日期（可选）<DatePickerPopover label="来源日期（可选）" hideLabel clearable value={p.candidate.source_date||""} disabled={busy} onChange={value=>p.onChange({source_date:value})}/></label>
         <div className="ko-evidence-grid"><label>正文<Textarea aria-label="正文" className="ui-textarea" value={p.candidate.content} disabled={busy} onChange={e => p.onChange({ content: e.target.value })}/></label><details open><summary>来源依据</summary><Textarea aria-label="来源依据" className="ui-textarea" value={p.candidate.source_excerpt || ""} disabled={busy} onChange={e => p.onChange({ source_excerpt: e.target.value })}/><small>来源可选；附上来源时，应能定位并支撑正文。</small></details></div>
-    {!target && similar.length > 0 && <section className="ko-similar"><h3>可能已有相关知识</h3>{similar.map(({ card, reason }) => <button className="ko-match" key={card.id} onClick={() => { setTarget(card);setMergeRelated([...new Set([...(card.declared_related_ids||[]),...related])]); setMerged(card.content); setMergeTags([...new Set([...card.tags, ...(p.candidate.tags || [])])].join(", ")); setMergeSpaces([...new Set([...(card.projects || []), ...(p.candidate.projects || [])])].join(", ")); }}><span><strong>{card.title}</strong><small>{reason}</small></span><GitMerge size={16}/></button>)}</section>}
-    {target && !p.existing && <section className="ko-merge"><button className="ui-button-ghost" onClick={() => { setTarget(null); setConflict(false); setNotice(""); setError(""); }}><ArrowLeft size={14}/>取消合并</button><h3>合并到：{target.title}</h3><div className="ko-evidence-grid"><div><small>已有正文</small><MarkdownContent content={target.content}/></div><div><small>候选正文</small><MarkdownContent content={p.candidate.content}/></div></div><label>最终正文<Textarea aria-label="最终正文" className="ui-textarea" value={merged} onChange={e => setMerged(e.target.value)}/></label><div className="ko-fields"><label>合并标签<Input className="ui-field" value={mergeTags} onChange={e => setMergeTags(e.target.value)}/></label><label>合并空间<Input className="ui-field" value={mergeSpaces} onChange={e => setMergeSpaces(e.target.value)}/></label></div><RelatedKnowledgeField ids={mergeRelated} onChange={setMergeRelated} exclude={target.id}/><p>保留目标的来源与记忆进度；正文变化后，相关复习题需要重新核对。</p></section>}
+    {!target && similar.length > 0 && <section className="ko-similar"><h3>可能已有相关知识</h3>{similar.map(({ card, reason }) => <button className="ko-match" key={card.id} onClick={() => { setTarget(card);setMergeRelated([...new Set([...(card.declared_related_ids||[]),...related.filter(id => !card.related_ids?.includes(id))])].filter(id => id !== card.id)); setMerged(card.content); setMergeTags([...new Set([...card.tags, ...(p.candidate.tags || [])])].join(", ")); setMergeSpaces([...new Set([...(card.projects || []), ...(p.candidate.projects || [])])].join(", ")); }}><span><strong>{card.title}</strong><small>{reason}</small></span><GitMerge size={16}/></button>)}</section>}
+    {target && !p.existing && <section className="ko-merge"><button className="ui-button-ghost" onClick={() => { setTarget(null); setConflict(false); setNotice(""); setError(""); }}><ArrowLeft size={14}/>取消合并</button><h3>合并到：{target.title}</h3><div className="ko-evidence-grid"><div><small>已有正文</small><MarkdownContent content={target.content}/></div><div><small>候选正文</small><MarkdownContent content={p.candidate.content}/></div></div><label>最终正文<Textarea aria-label="最终正文" className="ui-textarea" value={merged} onChange={e => setMerged(e.target.value)}/></label><div className="ko-fields"><label>合并标签<Input className="ui-field" value={mergeTags} onChange={e => setMergeTags(e.target.value)}/></label><label>合并空间<Input className="ui-field" value={mergeSpaces} onChange={e => setMergeSpaces(e.target.value)}/></label></div><RelatedKnowledgeField ids={mergeRelated} onChange={setMergeRelated} incomingIds={target.related_ids?.filter(id => !target.declared_related_ids?.includes(id))} exclude={target.id} disabled={busy || p.disabled}/><p>保留目标的来源与记忆进度；正文变化后，相关复习题需要重新核对。</p></section>}
     {notice && <p className="ko-muted" role="status">{notice}</p>}
     {notice && p.existing && target && <details><summary>对照最新正文</summary><MarkdownContent content={target.content}/></details>}
     {conflict && <button className="ui-button-secondary" disabled={busy} onClick={() => void refreshTarget()}>读取最新版本并重新对照</button>}

@@ -4,6 +4,7 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  useLocation,
   useParams,
   useSearch,
 } from "@tanstack/react-router";
@@ -361,6 +362,9 @@ function KnowledgeRouteContent({ cardId, forcedView }: { cardId?: string; forced
   const search = useRootSearch();
   const shell = useAppShell();
   const initialView = forcedView || search.view || (cardId ? "detail" : "list");
+  const returningToRelation = useLocation({
+    select: ({ state }) => state.knowledgeRelationOrigin !== undefined && state.knowledgeRelationOrigin < state.__TSR_index,
+  });
   return (
     <KnowledgePage
       onEditDate={(date, editing) => shell.openRecordDate(date, undefined, editing)}
@@ -381,7 +385,7 @@ function KnowledgeRouteContent({ cardId, forcedView }: { cardId?: string; forced
       onOpenCard={shell.openKnowledgeCard}
       onNewCard={shell.openNewKnowledgeCard}
       onBackToList={shell.backToKnowledge}
-      backLabel={search.returnTo?.startsWith("/search") ? "返回搜索结果" : search.returnTo?.startsWith("/reviews") ? "返回复盘" : search.returnTo?.startsWith("/review") ? "返回复习" : search.returnTo?.startsWith("/stats") ? "返回统计" : "返回知识库"}
+      backLabel={returningToRelation ? "返回上一条知识" : search.returnTo?.startsWith("/search") ? "返回搜索结果" : search.returnTo?.startsWith("/reviews") ? "返回复盘" : search.returnTo?.startsWith("/review") ? "返回复习" : search.returnTo?.startsWith("/stats") ? "返回统计" : "返回知识库"}
       dark={shell.dark}
       onWikiLink={shell.openSearchTerm}
     />

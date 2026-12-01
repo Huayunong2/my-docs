@@ -1,13 +1,20 @@
 // Isolated browser regression: API calls are intercepted in memory; no real records are changed.
-// Run against the loopback Vite development server. See docs/knowledge-ui-redesign.md.
+// Run against a loopback frontend. See docs/knowledge-ui-redesign.md.
 const { chromium } = await import(
   process.env.KNOWLEDGE_PLAYWRIGHT_MODULE || "playwright-core"
 );
 import fs from "node:fs/promises";
 import assert from "node:assert/strict";
+const origin = new URL(process.env.KNOWLEDGE_FRONTEND_ORIGIN || "http://127.0.0.1:5173").origin;
+assert(["127.0.0.1", "localhost", "[::1]"].includes(new URL(origin).hostname));
 const out =
   process.env.KNOWLEDGE_UI_OUTPUT || "/tmp/daily-summary-knowledge-audit";
 await fs.mkdir(out, { recursive: true });
+const wallpaperPreferences = Object.fromEntries(
+  ["today", "records", "search", "knowledge", "review", "stats", "reviews", "settings"].map((module) => [
+    module, { wallpaperIds: [], overlay: 80, cycleDaily: false, surfaces: {} },
+  ]),
+);
 const examples = [
   [
     "理解所有权：让资源生命周期变得清晰",
@@ -76,10 +83,18 @@ let cards = Array.from({ length: 30 }, (_, i) => {
 });
 const originalCards = structuredClone(cards);
 let deletedCards = [];
+const viewOf = (card) => ({
+  ...card,
+  related_ids: [...new Set([
+    ...card.declared_related_ids.filter((id) => cards.some((item) => item.id === id)),
+    ...cards.filter((item) => item.declared_related_ids.includes(card.id)).map((item) => item.id),
+  ])],
+});
 let writes = [],
   requests = [],
   failUpdate = false,
-  failList = false;
+  failList = false,
+  failRelationSearch = false;
 const browser = await chromium.launch({
   executablePath: process.env.KNOWLEDGE_CHROME_PATH || "/usr/bin/google-chrome",
   headless: true,
@@ -88,6 +103,7 @@ const browser = await chromium.launch({
 const context = await browser.newContext({
   viewport: { width: 1600, height: 1000 },
   colorScheme: "light",
+  serviceWorkers: "block",
 });
 await context.addInitScript(() => {
   localStorage.setItem("server_url", "/api");
@@ -106,6 +122,17 @@ await context.route("**/*", async (route) => {
         contentType: "application/json",
         body: JSON.stringify(data),
       });
+    if (path === "/wallpapers") {
+      return send({ revision: 0, preferences: wallpaperPreferences, assets: [], presets: [], storageUsedBytes: 0, storageQuotaBytes: 268435456, hasUserData: false });
+    }
+    if (path === "/ai/tasks" || path.endsWith("/sources")) return send([]);
+    if (path === "/ai/config") return send({ configured: false, api_key_configured: false });
+    if (path === "/ai/routing") return send({ profiles: [], routes: {}, fallback_profile: "" });
+    if (path === "/knowledge-cards/trash") return send(deletedCards);
+    if (path === "/knowledge-cards/labels") {
+      const ids = url.searchParams.getAll("id");
+      return send(cards.filter((card) => !ids.length || ids.includes(card.id)).map(({ id, title }) => ({ id, title })));
+    }
     if (method !== "GET")
       writes.push({ path, method, body: request.postData() });
     let filtered = cards.filter(
@@ -125,7 +152,9 @@ await context.route("**/*", async (route) => {
         short_content: 0,
       });
     if (path === "/knowledge-cards/query") {
-      if (failList) return send({ error: "Synthetic list failure" }, 500);
+      if (failList || failRelationSearch && url.searchParams.get("q") === "同名关联知识") {
+        return send({ error: "Synthetic list failure" }, 500);
+      }
       for (const [param, key] of [
         ["status", "status"],
         ["card_type", "card_type"],
@@ -145,7 +174,7 @@ await context.route("**/*", async (route) => {
       const page = Number(url.searchParams.get("page") || 1),
         size = Number(url.searchParams.get("page_size") || 24);
       return send({
-        cards: filtered.slice((page - 1) * size, page * size),
+        cards: filtered.slice((page - 1) * size, page * size).map(viewOf),
         total: filtered.length,
         page,
         page_size: size,
@@ -211,35 +240,43 @@ await context.route("**/*", async (route) => {
         id: `demo-new-${writes.length}`,
         status: "draft",
       };
+      card.declared_related_ids = card.related_ids || [];
       cards.push(card);
-      return send(card);
+      return send(viewOf(card));
     }
     const match = /^\/knowledge-cards\/([^/]+)(\/touch)?$/.exec(path);
     if (match) {
       const card = cards.find((c) => c.id === match[1]);
       if (!card) return send({ error: "Not found" }, 404);
-      if (match[2]) return send(card);
+      if (match[2]) return send(viewOf(card));
       if (method === "PUT" || method === "PATCH") {
         if (failUpdate) return send({ error: "Synthetic save failure" }, 500);
-        Object.assign(card, request.postDataJSON());
+        const patch = request.postDataJSON();
+        Object.assign(card, patch);
+        if (patch.related_ids) card.declared_related_ids = patch.related_ids;
       }
       if (method === "DELETE") {
         cards = cards.filter((c) => c.id !== card.id);
         return route.fulfill({ status: 204 });
       }
-      return send(card);
+      return send(viewOf(card));
     }
     return send({});
   }
-  if (url.hostname === "127.0.0.1" && url.port === "5173")
-    return route.continue();
+  if (url.origin === origin) return route.continue();
   return route.abort();
 });
 const page = await context.newPage();
 const errors = [];
 page.on("pageerror", (error) => errors.push(error.message));
-await page.goto("http://127.0.0.1:5173/knowledge");
-await page.locator(".kl-card").first().waitFor({ timeout: 30000 });
+await page.goto(origin + "/knowledge");
+try {
+  await page.locator(".kl-card").first().waitFor({ timeout: 10000 });
+} catch (error) {
+  console.error(await page.locator("body").innerText(), errors, requests.map(({ path, method }) => ({ path, method })));
+  await browser.close();
+  throw error;
+}
 await page.screenshot({ path: `${out}/knowledge-desktop.png` });
 console.log(
   "Initial page",
@@ -348,10 +385,10 @@ try {
   await check("focus view and return to context", async () => {
     await page.getByRole("button", { name: "专注阅读", exact: true }).click();
     assert.equal(await page.locator(".kl-library").isVisible(), false);
-    await page
-      .getByRole("button", { name: "退出专注阅读", exact: true })
-      .click();
-    assert.equal(await page.locator(".kl-library").isVisible(), true);
+    await page.keyboard.press("Escape");
+    await page.locator(".kl-library:visible").waitFor();
+    const focus = page.getByRole("button", { name: "专注阅读", exact: true });
+    await page.waitForFunction((element) => element === document.activeElement, await focus.elementHandle());
   });
   await check(
     "editable canvas and autosave use existing endpoint",
@@ -443,6 +480,7 @@ try {
     },
   );
   await check("batch actions operate on explicit selection", async () => {
+    await page.getByRole("button", { name: "选择", exact: true }).click();
     await page
       .getByRole("checkbox", { name: "选择当前页全部知识条目" })
       .check();
@@ -461,6 +499,7 @@ try {
     );
     if (await page.getByRole("button", { name: "关闭批量处理" }).isVisible())
       await page.getByRole("button", { name: "关闭批量处理" }).click();
+    await page.getByRole("button", { name: "结束选择", exact: true }).click();
   });
   await check("new entry validation and creation", async () => {
     await page.getByRole("button", { name: "新建条目", exact: true }).click();
@@ -501,7 +540,7 @@ try {
     async () => {
       const card = cards.find((c) => c.id === "demo-2");
       card.source_date = "2026-09-22";
-      await page.goto("http://127.0.0.1:5173/knowledge/demo-2");
+      await page.goto(origin + "/knowledge/demo-2");
       await page.locator("#knowledge-reading-title").waitFor();
       await page.getByRole("button", { name: "确认沉淀", exact: true }).click();
       await page.locator("#knowledge-validation-summary").waitFor();
@@ -510,7 +549,9 @@ try {
         await page.locator(".kl-source-editor").getAttribute("open"),
         "",
       );
-      await page.locator("#knowledge-source-date").fill("");
+      await page.locator("#knowledge-source-date").click();
+      await page.getByRole("button", { name: "清除日期", exact: true }).click();
+      await page.getByRole("dialog", { name: "日期选择器" }).waitFor({ state: "hidden" });
       await page.getByRole("button", { name: "确认沉淀", exact: true }).click();
       await page.waitForFunction(
         () =>
@@ -526,17 +567,51 @@ try {
     },
   );
   cards = structuredClone(originalCards);
-  await page.goto("http://127.0.0.1:5173/knowledge");
+  await page.goto(origin + "/knowledge");
   await page.locator(".kl-card").first().waitFor();
-  for (const width of [1600, 1280, 1024, 768, 390, 360])
+  for (const width of [1600, 1440, 1280, 1024, 768, 390, 360, 320])
     await check(`responsive ${width}px has no page overflow`, async () => {
-      await page.setViewportSize({ width, height: width < 640 ? 844 : 1000 });
+      await page.setViewportSize({ width, height: width === 320 ? 568 : width < 640 ? 844 : 1000 });
       await page.waitForTimeout(120);
       const size = await overflow();
       assert(size.body <= size.viewport, JSON.stringify(size));
-      if (width === 390)
-        await page.screenshot({ path: `${out}/knowledge-mobile.png` });
+      if (width === 390 || width === 320 || width === 768 || width === 1440) {
+        const firstTitle = await page.locator(".kl-card h3").first().boundingBox();
+        const main = await page.locator("#main-content").boundingBox();
+        assert(firstTitle.y + firstTitle.height <= main.y + main.height, "first title fits in the viewport");
+        if (width === 320) {
+          const labelsFit = await page.locator(".kl-viewbar > [role=combobox] > span").evaluateAll(
+            (labels) => labels.length === 2 && labels.every((label) => label.scrollWidth <= label.clientWidth),
+          );
+          assert(labelsFit, "both filter labels fit at 320px");
+        }
+        await page.screenshot({ path: `${out}/knowledge-${width}.png` });
+      }
     });
+  await check("editing keeps the same document, selection and undo across breakpoints", async () => {
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.locator(".kl-card-link").first().click();
+    await page.getByRole("button", { name: "编辑", exact: true }).click();
+    const editor = page.locator(".kl-edit .cm-content");
+    const handle = await editor.elementHandle();
+    const initial = await editor.innerText();
+    await editor.focus();
+    await page.keyboard.press("Control+Home");
+    await page.keyboard.insertText("临时文字");
+    await page.keyboard.press("Shift+ArrowLeft");
+    const selection = await page.evaluate(() => String(window.getSelection()));
+    assert.equal(selection, "字");
+    for (const width of [390, 1024, 1440]) {
+      await page.setViewportSize({ width, height: width === 390 ? 650 : 1000 });
+      assert(await editor.evaluate((element, previous) => element === previous, handle));
+      assert.equal(await page.evaluate(() => String(window.getSelection())), selection);
+    }
+    await page.keyboard.press("Control+z");
+    assert.equal(await editor.innerText(), initial);
+    await page.getByRole("button", { name: "返回知识库", exact: true }).click();
+    await page.waitForURL((url) => url.pathname === "/knowledge");
+    await page.locator(".kl-card-link").first().waitFor();
+  });
   await check("mobile opens a dedicated reading view", async () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.locator(".kl-card-link").first().click();
@@ -545,6 +620,58 @@ try {
     await page.screenshot({ path: `${out}/knowledge-mobile-reader.png` });
     await page.getByRole("button", { name: "返回知识库", exact: true }).click();
     await page.waitForURL((url) => url.pathname === "/knowledge");
+  });
+  await check("mobile space selection preserves list position and focus after reading", async () => {
+    const space = page.getByRole("combobox", { name: "选择空间", exact: true });
+    await space.click();
+    await page.getByRole("option", { name: "工程实践", exact: true }).click();
+    await page.waitForURL((url) => url.searchParams.get("project") === "工程实践");
+    await page.waitForFunction(
+      (expected) => document.querySelectorAll('.kl-library-scroll[aria-busy="false"] .kl-card-link').length === expected,
+      cards.filter((card) => card.projects.includes("工程实践")).length,
+    );
+    const link = page.locator(".kl-card-link").nth(4);
+    await link.scrollIntoViewIfNeeded();
+    const main = page.locator("#main-content");
+    const before = await main.evaluate((element) => element.scrollTop);
+    assert(before > 100, "exercise a genuinely scrolled list");
+    const cardId = await link.getAttribute("data-card-id");
+    await link.click();
+    await page.locator("#knowledge-reading-title").waitFor();
+    assert.equal(await main.evaluate((element) => element.scrollTop), 0);
+    await page.getByRole("button", { name: "返回知识库", exact: true }).click();
+    await page.waitForURL((url) => url.pathname === "/knowledge" && url.searchParams.get("project") === "工程实践");
+    const selected = page.locator(`.kl-card[data-active=true] [data-card-id="${cardId}"]`);
+    await selected.waitFor();
+    await page.waitForFunction((element) => element === document.activeElement, await selected.elementHandle());
+    assert(Math.abs(await main.evaluate((element) => element.scrollTop) - before) <= 2);
+    await page.goto(origin + "/knowledge");
+    await page.locator(".kl-card-link").first().waitFor();
+  });
+  await check("mobile library management opens actions and restores focus", async () => {
+    const trigger = page.getByRole("button", { name: "知识库操作", exact: true });
+    for (const [action, title, close] of [
+      ["导入知识", "导入知识", "关闭导入知识条目"],
+      ["管理空间", "空间管理", "关闭空间管理"],
+    ]) {
+      await trigger.focus();
+      await page.keyboard.press("Enter");
+      await page.getByRole("menuitem", { name: action, exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: title, exact: true });
+      await dialog.waitFor();
+      await dialog.getByRole("button", { name: close, exact: true }).click();
+      await dialog.waitFor({ state: "hidden" });
+      await page.waitForFunction((element) => element === document.activeElement, await trigger.elementHandle(), { timeout: 5000 }).catch(async (error) => {
+        console.error(action, await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 300)));
+        throw error;
+      });
+    }
+    await trigger.click();
+    await page.getByRole("menuitem", { name: "知识回收站", exact: true }).click();
+    await page.waitForURL((url) => url.pathname === "/knowledge/trash");
+    await page.getByRole("heading", { name: "回收站", exact: true }).waitFor();
+    await page.goto(origin + "/knowledge");
+    await page.locator(".kl-card-link").first().waitFor();
   });
   await check("dark theme and reduced motion", async () => {
     await page.setViewportSize({ width: 1600, height: 1000 });
@@ -562,7 +689,7 @@ try {
       .click();
   });
   await check("missing deep link does not show a different card", async () => {
-    await page.goto("http://127.0.0.1:5173/knowledge/does-not-exist");
+    await page.goto(origin + "/knowledge/does-not-exist");
     await page.waitForFunction(
       () =>
         document.querySelector(".kl-detail .kl-empty h3")?.textContent ===
@@ -572,7 +699,7 @@ try {
   });
   await check("API failure has a distinct recoverable state", async () => {
     failList = true;
-    await page.goto("http://127.0.0.1:5173/knowledge");
+    await page.goto(origin + "/knowledge");
     await page.waitForFunction(
       () =>
         document.querySelector(".kl-library .kl-empty h3")?.textContent ===
@@ -581,6 +708,120 @@ try {
     failList = false;
     await page.getByRole("button", { name: "重试", exact: true }).click();
     await page.locator(".kl-card-link").first().waitFor();
+  });
+  await check("space picker fits the short screen and only commits explicit choices", async () => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.evaluate(() => localStorage.setItem("themeMode", "dark"));
+    await page.goto(origin + "/knowledge/demo-1");
+    await page.locator("#knowledge-reading-title").waitFor();
+    await page.getByRole("button", { name: "知识操作", exact: true }).click();
+    await page.getByRole("button", { name: "编辑知识", exact: true }).click();
+    await page.getByRole("button", { name: /整理知识条目/ }).click();
+    const space = page.getByRole("combobox", { name: "知识条目所属空间", exact: true });
+    const menu = page.getByRole("listbox", { name: "可选空间", exact: true });
+    await space.fill("未确认的临时空间");
+    await menu.getByRole("option", { name: "使用「未确认的临时空间」" }).waitFor();
+    await page.locator("#knowledge-card-tags").click();
+    await menu.waitFor({ state: "hidden" });
+    assert(!cards[0].projects.includes("未确认的临时空间"));
+    await space.fill("工程实践");
+    const option = menu.getByRole("option", { name: /^工程实践/ });
+    await option.waitFor();
+    const menuRect = await menu.boundingBox();
+    const mainRect = await page.locator("#main-content").boundingBox();
+    assert(menuRect.x >= 0 && menuRect.x + menuRect.width <= 321 && menuRect.y >= mainRect.y && menuRect.y + menuRect.height <= mainRect.y + mainRect.height);
+    assert(await page.locator("html").evaluate((element) => element.classList.contains("dark")));
+    assert((await option.boundingBox()).height >= 44);
+    await page.screenshot({ path: `${out}/knowledge-space-mobile.png` });
+    await space.press("Escape");
+    await menu.waitFor({ state: "hidden" });
+    assert.equal(new URL(page.url()).pathname, "/knowledge/demo-1");
+    await space.press("ArrowDown");
+    const save = page.waitForResponse((response) => response.url().endsWith("/api/knowledge-cards/demo-1") && response.request().method() === "PUT");
+    await space.press("Enter");
+    await save;
+    assert(cards[0].projects.includes("工程实践"));
+    assert(!cards[0].projects.includes("未确认的临时空间"));
+    await page.getByRole("button", { name: "移除空间：工程实践", exact: true }).waitFor();
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.evaluate(() => localStorage.setItem("themeMode", "light"));
+  });
+  await check("relations distinguish duplicate titles, edit in one place and return to the source", async () => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const base = cards.find((card) => card.id === "demo-1");
+    const reverse = cards.find((card) => card.id === "demo-2");
+    const target = cards.find((card) => card.id === "demo-6");
+    base.content = base.content.repeat(10);
+    reverse.declared_related_ids = [base.id];
+    cards.find((card) => card.id === "demo-5").title = target.title = "同名关联知识";
+    await page.goto(origin + "/knowledge/" + base.id);
+    const shortcut = page.getByRole("button", { name: "关联知识 · 1", exact: true });
+    await shortcut.click();
+    await page.getByRole("button", { name: "管理关联", exact: true }).click();
+    const relations = page.locator("#knowledge-relations-editor");
+    const search = relations.getByRole("combobox", { name: "搜索并添加关联知识" });
+    await page.waitForFunction((element) => element === document.activeElement, await search.elementHandle());
+    await relations.getByText("由对方添加，在对方条目中移除", { exact: true }).waitFor();
+    assert.equal(await relations.getByRole("button", { name: /移除关联/ }).count(), 0);
+    failRelationSearch = true;
+    await search.fill("同名关联知识");
+    await relations.getByRole("alert").filter({ hasText: "搜索暂时失败。" }).waitFor();
+    failRelationSearch = false;
+    await relations.getByRole("button", { name: "重试搜索", exact: true }).click();
+    await relations.getByRole("option", { name: /同名关联知识/ }).nth(1).waitFor();
+    await page.screenshot({ path: `${out}/knowledge-relations-editor.png` });
+    const added = page.waitForResponse((response) => response.url().endsWith("/api/knowledge-cards/" + base.id) && response.request().method() === "PUT");
+    await relations.getByRole("option", { name: /同名关联知识.*工程实践/ }).click();
+    await added;
+    assert.deepEqual(base.declared_related_ids, [target.id]);
+    assert.deepEqual(reverse.declared_related_ids, [base.id]);
+    await page.reload();
+    await page.getByRole("button", { name: "关联知识 · 2", exact: true }).click();
+    const source = page.locator(".kl-detail-scroll");
+    const link = page.getByRole("button", { name: "同名关联知识", exact: true });
+    await link.scrollIntoViewIfNeeded();
+    const before = await source.evaluate((scroller) => scroller.scrollTop);
+    assert(before > 100);
+    await link.click();
+    await page.getByRole("heading", { name: "同名关联知识", level: 2, exact: true }).waitFor();
+    await page.waitForURL((url) => url.pathname === "/knowledge/" + target.id);
+    await page.waitForFunction(() => {
+      const title = document.getElementById("knowledge-reading-title");
+      const scroller = document.querySelector(".kl-detail-scroll");
+      return title && scroller && title.getBoundingClientRect().top >= scroller.getBoundingClientRect().top;
+    }, undefined, { timeout: 5000 });
+    await page.getByRole("button", { name: "返回上一条知识", exact: true }).click();
+    await page.waitForURL((url) => url.pathname === "/knowledge/" + base.id);
+    await page.waitForFunction((top) => Math.abs(document.querySelector(".kl-detail-scroll")?.scrollTop - top) <= 4, before);
+    await page.waitForFunction((element) => element === document.activeElement, await link.elementHandle());
+    await page.getByRole("button", { name: "管理关联", exact: true }).click();
+    const removed = page.waitForResponse((response) => response.url().endsWith("/api/knowledge-cards/" + base.id) && response.request().method() === "PUT");
+    await relations.getByRole("button", { name: "移除关联：同名关联知识", exact: true }).click();
+    await removed;
+    assert.deepEqual(base.declared_related_ids, []);
+    assert.deepEqual(reverse.declared_related_ids, [base.id]);
+    await relations.getByRole("button", { name: `查看添加关联的条目：${reverse.title}`, exact: true }).click();
+    await page.waitForURL((url) => url.pathname === "/knowledge/" + reverse.id);
+    await page.getByRole("button", { name: "返回上一条知识", exact: true }).waitFor();
+  });
+  await check("phone follows related knowledge and restores the source reading position", async () => {
+    await page.setViewportSize({ width: 390, height: 740 });
+    const base = cards.find((card) => card.id === "demo-1");
+    const reverse = cards.find((card) => card.id === "demo-2");
+    await page.goto(origin + "/knowledge/" + base.id);
+    await page.getByRole("button", { name: "关联知识 · 1", exact: true }).click();
+    const reading = page.locator("#main-content");
+    const link = page.getByRole("button", { name: reverse.title, exact: true });
+    await link.scrollIntoViewIfNeeded();
+    const before = await reading.evaluate((element) => element.scrollTop);
+    assert(before > 100);
+    await link.click();
+    await page.getByRole("heading", { name: reverse.title, level: 2, exact: true }).waitFor();
+    await page.waitForFunction(() => document.getElementById("main-content").scrollTop <= 2);
+    await page.getByRole("button", { name: "返回上一条知识", exact: true }).click();
+    await page.waitForURL((url) => url.pathname === "/knowledge/" + base.id);
+    await page.waitForFunction((top) => Math.abs(document.getElementById("main-content").scrollTop - top) <= 4, before);
   });
   assert.deepEqual(errors, []);
   console.log("All checks passed:", checks.length);
