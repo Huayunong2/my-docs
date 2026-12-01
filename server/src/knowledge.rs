@@ -35,13 +35,6 @@ pub(crate) struct KnowledgeSummaryQuery {
     pub(crate) project: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct KnowledgeLabelsQuery {
-    #[serde(default)]
-    id: Vec<String>,
-    all: Option<bool>,
-}
-
 #[derive(Debug)]
 struct AnalyzeJobChunkState {
     index: usize,
@@ -756,28 +749,37 @@ pub(crate) async fn list_cards(
     .await
 }
 
-/// 回收站只返回软删除卡片；正文和关系仍保留在数据库中，供恢复操作使用。
 pub(crate) async fn card_labels(
     State(db): State<AppState>,
-    Query(query): Query<KnowledgeLabelsQuery>,
+    Query(params): Query<Vec<(String, String)>>,
 ) -> Result<Json<Vec<KnowledgeCardLabel>>, (StatusCode, String)> {
-    let all = query.all == Some(true);
-    if (all && !query.id.is_empty())
-        || (!all && (query.id.is_empty() || query.all == Some(false)))
-        || query.id.len() > 64
-        || query
-            .id
+    let invalid_query = || {
+        (
+            StatusCode::BAD_REQUEST,
+            "请指定 all=true 或有效的知识条目 ID".into(),
+        )
+    };
+    // Axum's default Query preserves repeated keys as pairs, but cannot map them to a Vec field.
+    let mut ids = Vec::new();
+    let mut all = false;
+    for (key, value) in params {
+        match key.as_str() {
+            "id" => ids.push(value),
+            "all" if !all && value == "true" => all = true,
+            "all" => return Err(invalid_query()),
+            _ => {}
+        }
+    }
+    if all != ids.is_empty()
+        || ids.len() > 64
+        || ids
             .iter()
             .any(|id| id.is_empty() || id.chars().count() > 128)
     {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "请指定 all=true 或有效的知识条目 ID".into(),
-        ));
+        return Err(invalid_query());
     }
 
     let db = db.clone();
-    let ids = query.id;
     run_blocking(move || {
         let mut db = db
             .lock()
@@ -790,6 +792,7 @@ pub(crate) async fn card_labels(
     .await
 }
 
+/// 回收站只返回软删除卡片；正文和关系仍保留在数据库中，供恢复操作使用。
 pub(crate) async fn list_trash(
     State(db): State<AppState>,
 ) -> Result<Json<Vec<KnowledgeCard>>, (StatusCode, String)> {

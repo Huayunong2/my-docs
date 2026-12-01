@@ -139,6 +139,71 @@ fn knowledge_label_lookup_is_lightweight_ordered_and_active_only() {
     );
 }
 
+#[tokio::test]
+async fn knowledge_label_request_accepts_repeated_ids() {
+    use axum::{
+        body::{to_bytes, Body},
+        handler::Handler,
+        http::{Request, StatusCode},
+    };
+    use std::sync::{Arc, Mutex};
+
+    let mut db = Database::new_in_memory().expect("in-memory database");
+    let first = db.knowledge().save(card_draft("confirmed")).unwrap();
+    let mut second_draft = card_draft("confirmed");
+    second_draft.title = "第二条知识".into();
+    let second = db.knowledge().save(second_draft).unwrap();
+    let state = Arc::new(Mutex::new(db));
+    let request = |query: &str| {
+        Request::builder()
+            .uri(format!("/api/knowledge-cards/labels?{query}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    for (query, expected) in [
+        (
+            format!("id={}", first.id),
+            json!([{ "id": first.id, "title": first.title }]),
+        ),
+        (
+            format!("id={}&id=missing%2Fid&id={}", second.id, first.id),
+            json!([
+                { "id": second.id, "title": second.title },
+                { "id": first.id, "title": first.title },
+            ]),
+        ),
+    ] {
+        let response = crate::knowledge::card_labels
+            .call(request(&query), state.clone())
+            .await;
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 4096).await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            expected
+        );
+    }
+
+    let all = crate::knowledge::card_labels
+        .call(request("all=true"), state.clone())
+        .await;
+    assert_eq!(all.status(), StatusCode::OK);
+    for invalid in [
+        "",
+        "id=",
+        "all=false&id=any",
+        "all=true&id=any",
+        "all=true&all=true",
+    ] {
+        let response = crate::knowledge::card_labels
+            .call(request(invalid), state.clone())
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{invalid}");
+    }
+}
+
 #[test]
 fn daily_record_listing_and_trash_are_paginated_and_reversible() {
     let mut db = Database::new_in_memory().expect("in-memory database");
