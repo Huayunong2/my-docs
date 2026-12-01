@@ -1,4 +1,5 @@
 import { Input } from "./ui/reading-surface";
+import { Button } from "./ui/button";
 import ReadingImage from "./workspace/ReadingImage";
 import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
@@ -8,7 +9,7 @@ import remarkGfm from "remark-gfm";
 import remarkWikiLink from "remark-wiki-link";
 import { toast } from "sonner";
 import type { PanzoomObject } from "@panzoom/panzoom";
-import { Check, Copy, Maximize2, Minimize2, RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
+import { Check, Copy, Maximize2, Minimize2, RotateCcw, WrapText, ZoomIn, ZoomOut } from "lucide-react";
 import { copyText } from "../lib/clipboard";
 import { repairMarkdownFences } from "../lib/markdownFences";
 
@@ -90,7 +91,7 @@ function useDarkMode() {
   return dark;
 }
 
-function CopyButton({ text, label = "复制" }: { text: string; label?: string }) {
+function CopyButton({ text, label = "复制", showLabel }: { text: string; label?: string; showLabel?: boolean }) {
   const [copied, setCopied] = useState(false);
 
   const copy = async () => {
@@ -111,7 +112,7 @@ function CopyButton({ text, label = "复制" }: { text: string; label?: string }
       aria-label={copied ? `${label}成功` : label}
     >
       {copied ? <Check size={13} /> : <Copy size={13} />}
-      <span className="hidden sm:inline">{copied ? "已复制" : label}</span>
+      <span className={showLabel ? undefined : "hidden sm:inline"}>{copied ? "已复制" : label}</span>
     </button>
   );
 }
@@ -120,11 +121,14 @@ function PlainCodeBlock({
   code,
   language,
   children,
+  wrapToggle,
 }: {
   code: string;
   language: string;
   children?: ReactNode;
+  wrapToggle?: boolean;
 }) {
+  const [wrap, setWrap] = useState(false);
   const content = children ?? code;
   const isEmpty = !code.trim();
 
@@ -133,12 +137,23 @@ function PlainCodeBlock({
       className="markdown-code-block group my-4 overflow-hidden rounded-xl border border-[var(--ui-border)] bg-[var(--ui-code-surface)] shadow-xs"
       data-language={language || undefined}
     >
-      <div className="ui-soft-divider flex min-h-9 items-center justify-between gap-3 border-b px-3">
-        <span className="text-[11px] font-medium uppercase tracking-wide text-[var(--ui-text-subtle)]">{language || "code"}</span>
-        <CopyButton text={code} />
+      <div className="markdown-code-toolbar ui-soft-divider flex min-h-9 items-center justify-between gap-2 border-b px-3">
+        <span className="min-w-0 truncate text-xs font-medium text-[var(--ui-text-subtle)]" title={language || undefined}>{language || "代码"}</span>
+        <div className="flex shrink-0 items-center gap-1">
+          {wrapToggle && !isEmpty && (
+            <Button size="small" variant="ghost" aria-pressed={wrap} onClick={() => setWrap(value => !value)}>
+              <WrapText size={15} aria-hidden="true" /> 自动换行
+            </Button>
+          )}
+          <CopyButton text={code} showLabel={wrapToggle} />
+        </div>
       </div>
-      <pre className="markdown-code-scroll overflow-x-auto p-4 text-[13px] leading-6">
-        <code className="block whitespace-pre font-mono text-[var(--ui-code-text)]">
+      <pre
+        className="markdown-code-scroll overflow-x-auto p-4 text-[13px] leading-6"
+        tabIndex={wrapToggle && !wrap && !isEmpty ? 0 : undefined}
+        aria-label={wrapToggle && !wrap && !isEmpty ? "代码内容" : undefined}
+      >
+        <code className={`block font-mono text-[var(--ui-code-text)] ${wrap ? "whitespace-pre-wrap wrap-anywhere" : "whitespace-pre"}`}>
           {isEmpty ? <span className="italic text-[var(--ui-text-subtle)]">代码块为空</span> : content}
         </code>
       </pre>
@@ -415,13 +430,20 @@ function MermaidBlock({ chart }: { chart: string }) {
   );
 }
 
-function CodeBlock({ children }: { children: ReactNode }) {
+function CodeBlock({ children, wrapToggle }: { children?: ReactNode; wrapToggle?: boolean }) {
   const codeElementProps = firstPropsFromNode(children);
   const highlightedChildren = codeElementProps?.children ?? children;
   const code = textFromNode(highlightedChildren).replace(/\n$/, "");
   const language = normalizeLanguage(languageFromNode(children));
-  if (language === "mermaid") return <MermaidBlock chart={code} />;
-  return <PlainCodeBlock code={code} language={language}>{highlightedChildren}</PlainCodeBlock>;
+  return <div className="not-prose">
+    {language === "mermaid" ? <MermaidBlock chart={code} /> : (
+      <PlainCodeBlock code={code} language={language} wrapToggle={wrapToggle}>{highlightedChildren}</PlainCodeBlock>
+    )}
+  </div>;
+}
+
+function PreviewCodeBlock({ children }: { children?: ReactNode }) {
+  return <CodeBlock wrapToggle>{children}</CodeBlock>;
 }
 
 function MarkdownFenceNotice({ content, onRepairContent }: { content: string; onRepairContent?: (fixedContent: string) => void }) {
@@ -466,9 +488,10 @@ type MarkdownContentProps = {
   content: string;
   onWikiLink?: (title: string) => void;
   onRepairContent?: (fixedContent: string) => void;
+  previewTools?: boolean;
 };
 
-function MarkdownContent({ content, onWikiLink, onRepairContent }: MarkdownContentProps) {
+function MarkdownContent({ content, onWikiLink, onRepairContent, previewTools }: MarkdownContentProps) {
   if (!content.trim()) {
     return <p className="text-sm italic text-[var(--ui-text-subtle)]">输入 Markdown 内容以预览...</p>;
   }
@@ -502,7 +525,7 @@ function MarkdownContent({ content, onWikiLink, onRepairContent }: MarkdownConte
               </code>
             );
           },
-          pre: ({ children }) => <div className="not-prose"><CodeBlock>{children}</CodeBlock></div>,
+          pre: previewTools ? PreviewCodeBlock : CodeBlock,
           a: ({ href, children }) => {
             if (href?.startsWith("wiki:")) {
               const title = decodeURIComponent(href.slice(5));
@@ -511,9 +534,9 @@ function MarkdownContent({ content, onWikiLink, onRepairContent }: MarkdownConte
             return <a href={href} className="text-[var(--ui-accent-text)] underline" target="_blank" rel="noopener noreferrer">{children}</a>;
           },
           img: ({ src, alt }) => <ReadingImage src={typeof src === "string" ? src : ""} alt={alt || ""}/>,
-          table: ({ children }) => <div className="reading-table"><table>{children}</table></div>,
-          th: ({ children }) => <th className="border border-[var(--ui-border)] px-2 py-1 text-left">{children}</th>,
-          td: ({ children }) => <td className="border border-[var(--ui-border)] px-2 py-1">{children}</td>,
+          table: ({ children }) => <div className="reading-table" tabIndex={previewTools ? 0 : undefined} role={previewTools ? "region" : undefined} aria-label={previewTools ? "Markdown 表格" : undefined}><table>{children}</table></div>,
+          th: ({ children, style }) => <th scope="col" className="border border-[var(--ui-border)] px-2 py-1" style={{ textAlign: style?.textAlign ?? "start" }}>{children}</th>,
+          td: ({ children, style }) => <td className="border border-[var(--ui-border)] px-2 py-1" style={{ textAlign: style?.textAlign ?? "start" }}>{children}</td>,
         }}
       >
         {content}

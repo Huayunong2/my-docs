@@ -784,8 +784,99 @@ async function imageReadingRegression() {
     assert(Math.abs(await page.locator(".article-detail-body:visible").evaluate(e=>e.scrollTop)-before)<=1);
     await page.getByRole("button",{name:"关闭详情",exact:true}).click();
 }
+
+async function todayMarkdownRegression() {
+  const code = `const path = "${"wide-column-".repeat(18)}";`;
+  const paragraph = "先确认输入和输出，再记录关键判断与下一步。".repeat(5);
+  const record = {
+    ...records[0],
+    id: "synthetic-today-markdown",
+    date: "2026-10-02",
+    title: "整理构建反馈与后续检查",
+    content: [
+      "## 今日进展",
+      "整理构建日志，确认影响范围并记录后续检查。正文中的 `build --locked` 保留了原始命令。",
+      "> 优先关注可复现的问题，把观察与判断分开记录。",
+      "### 检查结果",
+      "- [x] 验证已构建的产物\n- [ ] 确认窄屏下的可读性",
+      `\`\`\`javascript\n${code}\n\`\`\``,
+      "| 项目 | 耗时 | 状态 | 复核 | 来源 | 备注 |\n| :--- | ---: | :---: | --- | --- | --- |\n| 测试 | 42 ms | 通过 | 已核对 | 本地 | 可复现 |\n| 构建 | 96 ms | 通过 | 已核对 | 本地 | 已保存 |",
+      paragraph, paragraph, paragraph,
+      "## 检查结果", "下一步核对移动端的表现。", paragraph, paragraph, paragraph,
+    ].join("\n\n"),
+  };
+  records.push(record);
+  try {
+    for (const [width, height] of [[320, 568], [390, 844], [768, 720], [1024, 768], [1280, 900], [1440, 960], [2560, 1100]]) {
+      await page.setViewportSize({ width, height });
+      await go(`/today?date=${record.date}`);
+      if (width >= 768 && width < 1280) await page.getByRole("button", { name: "阅读预览", exact: true }).click();
+      if (width === 390 || width === 2560) await page.evaluate(() => document.documentElement.classList.add("dark"));
+      const preview = page.locator(".today-preview-surface");
+      const outline = page.getByRole("button", { name: "正文目录", exact: true });
+      await outline.waitFor();
+      assert(await preview.getByRole("checkbox", { name: "" }).first().isChecked());
+      const table = preview.getByRole("region", { name: "Markdown 表格" });
+      assert.equal(await table.getByRole("columnheader", { name: "耗时" }).evaluate(cell => getComputedStyle(cell).textAlign), "right");
+      assert.equal(await table.getByRole("cell", { name: "通过" }).first().evaluate(cell => getComputedStyle(cell).textAlign), "center");
+      assert(await preview.evaluate(el => el.scrollWidth <= el.clientWidth + 1), `preview fits at ${width}px`);
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `page fits at ${width}px`);
+      if (width === 2560) {
+        const { left, right, textWidth } = await preview.evaluate(panel => {
+          const start = panel.getBoundingClientRect().left + panel.clientLeft;
+          const text = panel.querySelector(".markdown-content > p").getBoundingClientRect();
+          return { left: text.left - start, right: start + panel.clientWidth - text.right, textWidth: text.width };
+        });
+        assert(textWidth >= 800, `wide preview uses the available space (${textWidth}px)`);
+        assert(Math.abs(left - right) <= 2, `wide preview has balanced margins (${left}px and ${right}px)`);
+      }
+
+      const codeScroll = preview.locator(".markdown-code-scroll");
+      const wrap = preview.getByRole("button", { name: "自动换行", exact: true });
+      const originalCode = await codeScroll.locator("code").textContent();
+      assert.equal(originalCode, `${code}\n`);
+      assert(await codeScroll.evaluate(el => el.scrollWidth > el.clientWidth));
+      await wrap.focus();
+      await page.keyboard.press("Space");
+      assert.equal(await wrap.getAttribute("aria-pressed"), "true");
+      assert(await codeScroll.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+      assert.equal(await codeScroll.locator("code").textContent(), originalCode);
+      if (width === 320) {
+        await table.focus();
+        await page.keyboard.press("ArrowRight");
+        await page.waitForFunction(el => el.scrollLeft > 0, await table.elementHandle());
+      }
+
+      await outline.click();
+      const menu = page.getByRole("dialog", { name: "正文目录" });
+      await menu.waitFor();
+      assert.equal(await menu.getByRole("button", { name: "检查结果", exact: true }).count(), 2);
+      if (width === 390) await shot("today-markdown-outline-dark");
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(el => el === document.activeElement, await outline.elementHandle());
+      await page.keyboard.press("Enter");
+      const mainScroll = await page.locator("#main-content").evaluate(el => el.scrollTop);
+      await menu.getByRole("button", { name: "检查结果", exact: true }).nth(1).click();
+      const section = preview.getByRole("heading", { name: "检查结果", level: 2, exact: true });
+      await page.waitForFunction(el => el === document.activeElement, await section.elementHandle());
+      const scrollArea = width < 768 ? page.locator("#main-content") : preview;
+      const scroll = await scrollArea.evaluate(el => ({ top: el.scrollTop, height: el.clientHeight, total: el.scrollHeight }));
+      assert(scroll.top > 100, `outline scrolls the reading area at ${width}px: ${JSON.stringify(scroll)}`);
+      if (width >= 768) assert.equal(await page.locator("#main-content").evaluate(el => el.scrollTop), mainScroll);
+
+      if (width === 320 || width === 390 || width === 1440 || width === 2560) {
+        await scrollArea.evaluate(el => { el.scrollTop = 0; });
+        await shot(`today-markdown-${width}`);
+      }
+    }
+  } finally {
+    records.pop();
+  }
+}
 try {
-  if(process.env.KNOWLEDGE_UI_GUIDELINES_ONLY === "1") {
+  if(process.env.KNOWLEDGE_TODAY_MARKDOWN_ONLY === "1") {
+    await check("Today Markdown outline, code wrapping and table alignment work across viewports", todayMarkdownRegression);
+  } else if(process.env.KNOWLEDGE_UI_GUIDELINES_ONLY === "1") {
     for(const width of [320,390,768,1024,1280,1440]) {
       await page.setViewportSize({width,height:width===320?568:1000});
       for(const [name,path,selector] of [["history","/history",".history-card-main"],["knowledge","/knowledge",".kl-card"],["reviews","/reviews",".rp-period"],["stats","/stats?date=2026-09",".ft-metric"]]) {
@@ -1317,6 +1408,7 @@ try {
     await page.getByRole("button",{name:"阅读预览",exact:true}).click();assert(await page.locator(".today-preview-pane").isVisible());assert(await page.locator(".today-editor-pane").isHidden());
     await page.setViewportSize({width:1440,height:960});
   });
+  await check("Today Markdown outline, code wrapping and table alignment work across viewports", todayMarkdownRegression);
   await page.setViewportSize({ width: 1440, height: 960 });
   await check("quick navigation loads on demand and restores keyboard focus", async () => {
     await go("/search");await healthy(".ft-search");

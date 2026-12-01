@@ -2,7 +2,7 @@ import {
   createElement,
   createContext,
   useContext,
-  type ComponentPropsWithoutRef,
+  type ComponentPropsWithRef,
   type CSSProperties,
   type ElementType,
   type ReactNode,
@@ -20,7 +20,7 @@ import { useResponsiveWallpaperImage } from "../../lib/useResponsiveWallpaperIma
 type SurfaceProps<T extends ElementType> = {
   target: WallpaperSurfaceId;
   as?: T;
-} & ComponentPropsWithoutRef<T>;
+} & Omit<ComponentPropsWithRef<T>, "target" | "as">;
 
 type WallpaperSurfaceContextValue = {
   module: WallpaperModule;

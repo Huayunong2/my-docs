@@ -1,12 +1,12 @@
-import { Input, Textarea } from "./ui/reading-surface";
+import { Input, ReadingSurface, Textarea } from "./ui/reading-surface";
+import { Button } from "./ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
 import ReadingActions from "./workspace/ReadingActions";
-import { ReadingSurface } from "./ui/reading-surface";
 import { useWideLayout } from "../lib/useWideLayout";
 import ResponsiveSplit, { preloadSplit } from "./workspace/ResponsiveSplit";
 import { useMobileLayout } from "../lib/useMobileLayout";
 import {useQueryClient} from "@tanstack/react-query";
-import {useDeferredValue} from "react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import TodayAIPanel from "./TodayAIPanel";
 import { WallpaperSurface } from "./workspace/WallpaperSurface";
@@ -21,6 +21,7 @@ import {
   ChevronUp,
   ClipboardList,
   Eye,
+  ListTree,
   LoaderCircle,
   Maximize2,
   Minimize2,
@@ -799,17 +800,15 @@ export default function TodayPage({
     return () => window.removeEventListener("resize", resize);
   }, [title, zen, mobilePane, isMobile]);
 
-  // Word & char count
-  const charCount = content.length;
   const wordCount = content ? content.replace(/\s/g, "").length : 0;
+  const dateContext = relativeDateLabel(date);
 
   const editorPane = <div
-          className={`${zen || mobilePane === "edit" ? "flex" : "hidden"} today-editor-pane min-w-0 flex-col md:flex`}
+          className={`${zen || mobilePane === "edit" ? "flex" : "hidden"} today-editor-pane min-h-0 min-w-0 flex-col md:flex`}
         >
           <div className="today-pane-heading ui-section-kicker mb-2 flex items-center justify-between gap-3">
             <span className="inline-flex items-center gap-2">
-              <PenLine size={13} /> 编辑{" "}
-              <span className="today-format-hint">Markdown</span>
+              <PenLine size={15} aria-hidden="true" /> 编辑正文
             </span>
             <span className="font-mono normal-case tracking-normal">
               {wordCount} 字
@@ -835,26 +834,34 @@ export default function TodayPage({
           </WallpaperSurface>
         </div>;
   const previewPane = <div
-          className={`${mobilePane === "preview" ? "flex" : "hidden"} today-preview-pane min-w-0 flex-col md:flex`}
+          className={`${mobilePane === "preview" ? "flex" : "hidden"} today-preview-pane min-h-0 min-w-0 flex-col md:flex`}
           style={zen ? { display: "none" } : undefined}
         >
-          <div className="today-pane-heading ui-section-kicker mb-2 flex items-center justify-between gap-3">
-            <span className="inline-flex items-center gap-2">
-              <Eye size={13} /> 实时预览
-            </span>
-            <span className="font-mono normal-case tracking-normal">
-              {charCount} 字符
-            </span>
-          </div>
-          <WallpaperSurface target="today.preview" className="today-preview-surface ui-editor-surface h-[56dvh] min-h-0 overflow-y-auto p-4 md:h-auto md:flex-1 md:p-5">
-            <ReadingSurface className="today-reading-document mx-auto max-w-[760px]">
-              {isMobile && loading ? <LoadingState label="正在读取记录…" rows={3}/> : isMobile && loadError && !content.trim() && !dirty ? <div className="today-reading-empty" role="alert"><h2>暂时无法读取记录</h2><p>{loadError}</p><button className="ui-button-secondary" onClick={() => setLoadAttempt(value => value + 1)}>重新读取</button></div> : isMobile && !content.trim() ? <div className="today-reading-empty"><Calendar size={30} strokeWidth={1.4}/><h2>{article || title.trim() ? "正文暂时为空" : "这一天还没有记录"}</h2><p>可以查看其他日期，或补记今天的进展与想法。</p><button className="ui-button-primary" onClick={() => setMobilePane("edit")}>{article || title.trim() ? "补充正文" : "开始记录"}</button></div> : <MarkdownPreview
-                content={deferredContent}
-                onWikiLink={onWikiLink}
-                onRepairContent={handleContentChange}
-              />}
-            </ReadingSurface>
-          </WallpaperSurface>
+          <TodayMarkdownPreview
+            key={date}
+            content={loading || !content.trim() ? "" : deferredContent}
+            isMobile={isMobile}
+            title={title}
+            onWikiLink={onWikiLink}
+            onRepairContent={handleContentChange}
+          >
+            {loading || content.trim() ? <LoadingState label="正在读取记录…" rows={3} /> : loadError && !dirty ? (
+              <div className="today-reading-empty" role="alert">
+                <h2>暂时无法读取记录</h2>
+                <p>{loadError}</p>
+                <Button onClick={() => setLoadAttempt(value => value + 1)}>重新读取</Button>
+              </div>
+            ) : (
+              <div className="today-reading-empty">
+                <h2>{article || title.trim() ? "正文暂时为空" : "这一天还没有记录"}</h2>
+                {wide ? <p>在左侧编辑正文，修改会同步显示在这里。</p> : (
+                  <Button variant="primary" onClick={() => setMobilePane("edit")}>
+                    {article || title.trim() ? "补充正文" : "开始记录"}
+                  </Button>
+                )}
+              </div>
+            )}
+          </TodayMarkdownPreview>
         </div>;
   return (
     <motion.div
@@ -905,7 +912,7 @@ export default function TodayPage({
             <DatePickerPopover value={date} onChange={requestDateChange}/>
             <button className="ui-icon-button" aria-label="后一天" onClick={() => requestDateChange(shiftDate(date,1))}><ChevronRight size={18}/></button>
           </div>
-          <div className="today-reading-status" role="status"><span>{relativeDateLabel(date)} · {wordCount} 字</span><span>{loading ? "正在读取" : loadError ? "服务器读取失败" : saveStatus === "error" ? "保存失败，请重试" : saveStatus === "saving" ? "正在保存" : dirty ? "本机修改尚未保存" : article ? "已同步" : "尚无记录"}</span></div>
+          <div className="today-reading-status" role="status"><span>{dateContext !== date && `${dateContext} · `}{wordCount} 字</span><span>{loading ? "正在读取" : loadError ? "服务器读取失败" : saveStatus === "error" ? "保存失败，请重试" : saveStatus === "saving" ? "正在保存" : dirty ? "本机修改尚未保存" : article ? "已同步" : "尚无记录"}</span></div>
         </header> : (
         <div className="today-header-panel px-2 py-2 sm:px-3">
           <div className="flex flex-col gap-2 xl:flex-row xl:items-center xl:justify-between">
@@ -918,9 +925,7 @@ export default function TodayPage({
                   <h1 className="text-base font-bold leading-tight tracking-tight text-[var(--ui-text)]">
                     今日记录
                   </h1>
-                  <p className="mt-0.5 truncate text-xs text-[var(--ui-text-subtle)]">
-                    {relativeDateLabel(date)} · {date}
-                  </p>
+                  {dateContext !== date && <p className="mt-0.5 text-xs text-[var(--ui-text-subtle)]">{dateContext}</p>}
                 </div>
               </div>
 
@@ -988,10 +993,6 @@ export default function TodayPage({
               </div>
 
               <div className="hidden flex-wrap items-center gap-1.5 md:flex">
-                <span className="ui-chip hidden h-8 sm:inline-flex">
-                  {wordCount} 字 · {charCount} 字符
-                </span>
-
                 {saveStatus === "saving" && (
                   <span className="ui-status-accent inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium">
                     <LoaderCircle size={13} className="animate-spin" /> 保存中
@@ -1325,11 +1326,10 @@ export default function TodayPage({
         </div>
       </div>
 
-      {/* Title input */}
-      <div
+      {(!isMobile || mobilePane === "edit") && <div
         className={`today-title-block px-3 pb-2 md:px-8 ${zen ? "mx-auto w-full max-w-2xl" : ""}`}
       >
-        {isMobile && mobilePane === "preview" ? (title.trim() && <h2 className="today-reading-title">{title}</h2>) : <Textarea
+        <Textarea
           ref={titleFieldRef}
           rows={1}
           value={title}
@@ -1338,8 +1338,8 @@ export default function TodayPage({
           aria-label="今日记录标题"
           disabled={isMobile && loading}
           className="today-title-input w-full resize-none overflow-hidden border-0 bg-transparent text-2xl font-semibold text-[var(--ui-text)] outline-hidden placeholder:text-[var(--ui-text-disabled)] md:text-2xl"
-        />}
-      </div>
+        />
+      </div>}
 
       {!isMobile && !wide && !zen && <div className="today-narrow-tabs" role="group" aria-label="今日记录视图"><button className="ui-button-secondary" aria-pressed={mobilePane === "edit"} onClick={()=>setMobilePane("edit")}>编辑记录</button><button className="ui-button-secondary" aria-pressed={mobilePane === "preview"} onClick={()=>setMobilePane("preview")}>阅读预览</button></div>}
       <div className="today-workspace flex-1 min-h-0 px-3 pb-28 md:px-8 md:pb-6" data-pane={mobilePane} data-wide={wide} data-zen={zen}>
@@ -1350,20 +1350,93 @@ export default function TodayPage({
   );
 }
 
-function MarkdownPreview({
+function TodayMarkdownPreview({
   content,
+  isMobile,
+  title,
   onWikiLink,
   onRepairContent,
+  children,
 }: {
   content: string;
+  isMobile: boolean;
+  title: string;
   onWikiLink?: (title: string) => void;
-  onRepairContent?: (fixedContent: string) => void;
+  onRepairContent: (fixedContent: string) => void;
+  children: ReactNode;
 }) {
+  const surface = useRef<HTMLDivElement>(null);
+  const destination = useRef<HTMLHeadingElement | null>(null);
+  const [headings, setHeadings] = useState<HTMLHeadingElement[]>([]);
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    const elements = surface.current?.querySelectorAll<HTMLHeadingElement>(
+      ".markdown-content > :is(h1, h2, h3, h4, h5, h6)",
+    );
+    const next = Array.from(elements ?? []).filter((heading) => heading.textContent?.trim());
+    setHeadings(next);
+    if (!next.length) setOpen(false);
+  }, [content]);
+
+  const firstLevel = headings.reduce((level, heading) => Math.min(level, Number(heading.tagName[1])), 6);
+
   return (
-    <MarkdownContent
-      content={content}
-      onWikiLink={onWikiLink}
-      onRepairContent={onRepairContent}
-    />
+    <>
+      <div className="today-preview-toolbar">
+        {isMobile ? (title.trim() && <h2 className="today-reading-title">{title}</h2>) : (
+          <span className="today-preview-label"><Eye size={15} aria-hidden="true" /> Markdown 预览</span>
+        )}
+        {headings.length > 0 && (
+          <Popover open={open} onOpenChange={setOpen}>
+            <PopoverTrigger asChild>
+              <Button variant="ghost" size="small" className="today-outline-trigger" aria-label="正文目录">
+                <ListTree size={16} aria-hidden="true" /> 目录
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent
+              align="end"
+              aria-label="正文目录"
+              className="today-outline"
+              onCloseAutoFocus={(event) => {
+                const heading = destination.current;
+                destination.current = null;
+                if (!heading?.isConnected) return;
+                event.preventDefault();
+                heading.tabIndex = -1;
+                heading.focus({ preventScroll: true });
+                const scroller = surface.current;
+                if (isMobile) heading.scrollIntoView({ block: "start" });
+                else if (scroller) scroller.scrollTop += heading.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 20;
+              }}
+            >
+              <p className="today-outline-title">正文目录</p>
+              <ol className="today-outline-list">
+                {headings.map((heading, index) => (
+                  <li key={index} style={{ paddingInlineStart: Math.min(3, Number(heading.tagName[1]) - firstLevel) * 12 }}>
+                    <Button variant="ghost" className="today-outline-link" onClick={() => {
+                      destination.current = heading;
+                      setOpen(false);
+                    }}>
+                      {heading.textContent}
+                    </Button>
+                  </li>
+                ))}
+              </ol>
+            </PopoverContent>
+          </Popover>
+        )}
+      </div>
+      <WallpaperSurface target="today.preview" ref={surface} className="today-preview-surface ui-editor-surface min-h-0 overflow-y-auto md:flex-1">
+        <ReadingSurface className="today-reading-document mx-auto">
+          {content.trim() ? <MarkdownContent
+            content={content}
+            onWikiLink={onWikiLink}
+            onRepairContent={onRepairContent}
+            previewTools
+          /> : children}
+        </ReadingSurface>
+      </WallpaperSurface>
+    </>
   );
 }
