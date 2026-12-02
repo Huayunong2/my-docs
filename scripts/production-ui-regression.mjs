@@ -9,9 +9,6 @@ import assert from "node:assert/strict";
 const out =
   process.env.KNOWLEDGE_UI_OUTPUT || "/tmp/daily-summary-stats-repair";
 await fs.mkdir(out, { recursive: true });
-const wallpaperSource=await fs.readFile(new URL("../src/lib/wallpapers.ts",import.meta.url),"utf8");
-const surfacePairs=[...wallpaperSource.matchAll(/id: "([^"]+)", module: "([^"]+)"/g)];
-const wallpaperPreferences=Object.fromEntries(["today","records","search","knowledge","review","stats","reviews","settings"].map(id=>[id,{wallpaperIds:[],overlay:80,cycleDaily:false,surfaces:Object.fromEntries(surfacePairs.filter(p=>p[2]===id).map(p=>[p[1],{wallpaperIds:[],overlay:80,cycleDaily:false}]))}]));
 const examples = [
   [
     "理解所有权：让资源生命周期变得清晰",
@@ -275,7 +272,6 @@ await context.route("**/*", async (route) => {
       });
     if (method !== "GET")
       writes.push({ path, method, body: request.postData() });
-    if(path === "/wallpapers") return send({revision:0,preferences:wallpaperPreferences,assets:[],presets:[],storageUsedBytes:0,storageQuotaBytes:268435456,hasUserData:false});
     if(path === "/ai/tasks") return send([]);
     if(path === "/articles/tag-suggestions") return send(["工作","Rust"]);
     if(path === "/knowledge-cards/trash") return send([]);
@@ -873,8 +869,132 @@ async function todayMarkdownRegression() {
     records.pop();
   }
 }
+async function settingsRegression() {
+  const previousViewport = page.viewportSize();
+  const selectors = {
+    connect: "#server-url",
+    appearance: ".st-mode-grid",
+    review: "#review-new-cards",
+    ai: "#ai-base-url",
+    data: ".st-data-tabs",
+    export: ".settings-export-row",
+  };
+  await check("all settings forms fit from 320px to desktop and their actions can be reached", async () => {
+    for (const width of [320, 390, 768, 1024, 1280, 1440]) {
+      const height = width === 320 ? 568 : 960;
+      await page.setViewportSize({ width, height });
+      for (const [tab, selector] of Object.entries(selectors)) {
+        await page.goto(`${frontendOrigin}/settings?tab=${tab}`);
+        await healthy(selector);
+        if (tab === "ai" && width === 320) {
+          await page.getByText("高级路由与模型档案", { exact: true }).click();
+          await page.getByRole("combobox", { name: "全局默认模型档案", exact: true }).waitFor();
+          await page.getByText("生成参数和费用", { exact: true }).click();
+        }
+        const geometry = await page.locator(".st-page").evaluate(root => {
+          const main = document.getElementById("main-content").getBoundingClientRect();
+          const category = root.querySelector(".st-navigation").getBoundingClientRect();
+          const heading = root.querySelector("#settings-current-heading").getBoundingClientRect();
+          const active = root.querySelector(".st-tab-panel:not([hidden])");
+          const outside = [...active.querySelectorAll("button,input,.settings-card")].filter(element => {
+            if (!element.getClientRects().length) return false;
+            const box = element.getBoundingClientRect();
+            return box.left < main.left - 1 || box.right > main.right + 1;
+          }).map(element => element.id || element.textContent);
+          return { headingTop: heading.top, bottom: main.bottom, categoryBottom: category.bottom, outside };
+        });
+        assert(geometry.headingTop < geometry.bottom && geometry.categoryBottom <= geometry.bottom + 1, JSON.stringify({ width, tab, geometry }));
+        assert.deepEqual(geometry.outside, [], JSON.stringify({ width, tab, geometry }));
+        if (tab === "connect") {
+          const save = page.getByRole("button", { name: "测试并保存", exact: true });
+          await save.scrollIntoViewIfNeeded();
+          const button = await save.boundingBox();
+          assert(button.y >= 0 && button.y + button.height <= geometry.bottom + 1);
+          if (width === 320 || width === 1440) {
+            await page.locator("#main-content").evaluate(node => node.scrollTo(0, 0));
+            await shot(`settings-connect-${width}`);
+          }
+        }
+      }
+    }
+    await go("/settings?tab=appearance");
+    await page.getByRole("button", { name: "深色", exact: true }).click();
+    const simple = page.getByLabel("简洁显示", { exact: false });
+    await simple.check();
+    assert(await simple.isChecked());
+    await shot("settings-appearance-dark");
+    await simple.uncheck();
+    assert(!(await simple.isChecked()));
+  });
+
+  await check("settings navigation, drafts, import preview and destructive confirmation preserve focus and history", async () => {
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await go("/settings?tab=connect");
+    const address = page.getByRole("textbox", { name: "服务器地址", exact: true });
+    const originalAddress = await address.inputValue();
+    await address.fill("http://127.0.0.1:8080/api");
+    const search = page.getByRole("searchbox", { name: "搜索设置分类" });
+    await search.fill("模型");
+    await search.press("Enter");
+    await page.locator("#settings-panel-ai").waitFor({ state: "visible" });
+    await page.waitForFunction(() => document.activeElement?.id === "settings-current-heading");
+    await page.goBack();
+    assert.equal(await address.inputValue(), "http://127.0.0.1:8080/api");
+    await address.fill(originalAddress);
+    const first = page.getByRole("tab", { name: "连接服务", exact: true });
+    await first.focus();
+    await first.press("End");
+    await page.locator("#settings-panel-data").waitFor({ state: "visible" });
+    assert(await page.getByRole("tab", { name: "备份与迁移", exact: true }).evaluate(node => node === document.activeElement));
+
+    const restore = page.getByRole("button", { name: "恢复", exact: true });
+    await restore.click();
+    const confirmation = page.getByRole("dialog", { name: "恢复服务器快照" });
+    await confirmation.getByRole("button", { name: "取消", exact: true }).click();
+    await confirmation.waitFor({ state: "hidden" });
+    await page.waitForFunction(element => document.activeElement === element, await restore.elementHandle());
+
+    await page.getByRole("tab", { name: "导出与迁移", exact: true }).click();
+    await page.waitForURL(url => url.searchParams.get("tab") === "export");
+    await page.reload();
+    const transfer = page.locator("#settings-panel-data");
+    const choose = transfer.getByRole("button", { name: "选择文件", exact: true });
+    await choose.waitFor();
+    await transfer.locator('input[type="file"]').setInputFiles({
+      name: "synthetic-record.json",
+      mimeType: "application/json",
+      buffer: Buffer.from(JSON.stringify([{ date: "2026-12-02", content: "合成导入条目" }])),
+    });
+    const preview = transfer.getByRole("heading", { name: "导入预览", exact: true });
+    await preview.waitFor();
+    await page.waitForFunction(element => document.activeElement === element, await preview.elementHandle());
+    await transfer.getByRole("button", { name: "取消导入", exact: true }).click();
+    await preview.waitFor({ state: "hidden" });
+    assert(await choose.evaluate(node => node === document.activeElement));
+    await page.goBack();
+    await page.getByRole("heading", { name: "服务器快照", exact: true }).waitFor();
+
+    await page.setViewportSize({ width: 320, height: 568 });
+    await go("/settings?tab=appearance");
+    const mobileCategory = page.getByRole("combobox", { name: "设置分类", exact: true });
+    await mobileCategory.press("Enter");
+    const list = page.getByRole("listbox");
+    await list.waitFor();
+    const box = await list.boundingBox();
+    assert(box.x >= 0 && box.x + box.width <= 321 && box.y >= 0 && box.y + box.height <= 569);
+    await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "option");
+    await page.keyboard.press("Home");
+    await page.waitForFunction(() => document.activeElement?.textContent?.includes("连接服务"));
+    await page.keyboard.press("Enter");
+    await page.locator("#settings-panel-connect").waitFor({ state: "visible" });
+    await page.waitForFunction(element => document.activeElement === element, await mobileCategory.elementHandle());
+  });
+  await page.setViewportSize(previousViewport);
+}
 try {
-  if(process.env.KNOWLEDGE_TODAY_MARKDOWN_ONLY === "1") {
+  if (process.env.KNOWLEDGE_SETTINGS_ONLY === "1") {
+    await settingsRegression();
+  } else if(process.env.KNOWLEDGE_TODAY_MARKDOWN_ONLY === "1") {
     await check("Today Markdown outline, code wrapping and table alignment work across viewports", todayMarkdownRegression);
   } else if(process.env.KNOWLEDGE_UI_GUIDELINES_ONLY === "1") {
     for(const width of [320,390,768,1024,1280,1440]) {
@@ -1110,6 +1230,7 @@ try {
     assert(await panel.getByRole("button",{name:"专注阅读",exact:true}).evaluate(element=>element===document.activeElement));
     await panel.getByRole("button",{name:"关闭详情",exact:true}).click();
   });
+  await settingsRegression();
   await check("runtime overview links activate settings, preserve drafts, and support history and reload", async () => {
     await go("/settings?tab=connect");await page.getByRole("heading",{name:"运行概览",exact:true}).waitFor();
     const address=page.getByRole("textbox",{name:"服务器地址",exact:true});const original=await address.inputValue();

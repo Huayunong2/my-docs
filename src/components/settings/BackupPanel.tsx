@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { Download, LockKeyhole, RefreshCw, RotateCcw, Save, ShieldCheck, Trash2 } from "lucide-react";
+import { Download, LockKeyhole, Plus, RefreshCw } from "lucide-react";
 import * as api from "../../lib/api";
 import type { BackupMeta } from "../../lib/api";
+import { Button } from "../ui/button";
 import { LoadingState, useConfirmDialog } from "../ui/Feedback";
-import { Card, DangerBtn, PrimaryBtn, SecondaryBtn, SectionTitle, StatusBox, type Tone, daysSince, formatSize } from "./shared";
+import { Card, PrimaryBtn, SectionTitle, StatusBox, type Tone, daysSince, formatSize } from "./shared";
 
 const backupDateFormatter = new Intl.DateTimeFormat("zh-CN", {
   dateStyle: "medium",
@@ -67,7 +68,7 @@ export default function BackupPanel({ refreshToken = 0 }: { refreshToken?: numbe
     try {
       const created = await api.createBackup();
       setBackups((current) => [created, ...current.filter((backup) => backup.name !== created.name)]);
-      setMsg(`已创建服务器快照：${created.name}。需要撤销导入或迁移时，可以从列表恢复它。`);
+      setMsg(`已创建快照：${created.name}`);
       setTone("good");
     } catch (e) {
       setMsg(`创建快照失败：${api.getErrorMessage(e)}`);
@@ -98,7 +99,7 @@ export default function BackupPanel({ refreshToken = 0 }: { refreshToken?: numbe
     if (busy || reloadPending) return;
     const ok = await confirm({
       title: "恢复服务器快照",
-      message: `将用“${backup.name}”替换当前服务器上的全部数据。恢复前会自动创建一个系统保护点；恢复完成后页面会刷新。只有在确认快照内容正确时才继续。`,
+      message: `将用“${backup.name}”替换当前服务器的记录、知识与复习数据。恢复前会自动创建保护点，完成后页面会刷新。`,
       confirmText: "恢复此快照",
       danger: true,
     });
@@ -151,106 +152,70 @@ export default function BackupPanel({ refreshToken = 0 }: { refreshToken?: numbe
     }
   };
 
-  const statusMessage = loading
-    ? "正在读取最近的服务器快照…"
-    : loadError
-      ? `无法读取服务器快照：${loadError}\n请刷新列表后再判断是否需要创建恢复点。`
-      : !newest
-      ? "还没有服务器快照。建议在导入或迁移前先创建一个恢复点。"
-      : stale
-        ? `最近创建于 ${formatBackupDate(newest.created_at)}，已超过 7 天：${newest.name}`
-        : `最近创建于 ${formatBackupDate(newest.created_at)}：${newest.name}`;
+  const disabled = busy !== null || reloadPending;
 
   return (
-    <div className="settings-panel-stack flex min-w-0 flex-col gap-5">
-      <Card className="settings-backup-card">
-        <SectionTitle desc="在当前时间点留下可恢复的服务器副本；迁移到另一台服务器时，请下载完整归档。">服务器快照</SectionTitle>
-        <StatusBox tone={loading ? "neutral" : loadError ? "bad" : !newest || stale ? "warn" : "good"} message={statusMessage} />
-        {msg && <div className="mt-3"><StatusBox message={msg} tone={tone} /></div>}
-        <div className="settings-section-actions mt-4 flex flex-col gap-2 sm:flex-row sm:justify-start">
-          <PrimaryBtn onClick={create} disabled={busy !== null || reloadPending}>
-            <Save size={15} /> {busy === "create" ? "创建中…" : "创建服务器快照"}
-          </PrimaryBtn>
-          <SecondaryBtn onClick={() => void refresh()} disabled={busy !== null || reloadPending}>
-            <RefreshCw size={15} className={busy === "refresh" ? "animate-spin" : ""} /> {busy === "refresh" ? "刷新中…" : "刷新列表"}
-          </SecondaryBtn>
-        </div>
-      <div className="settings-backup-list-section mt-5 border-t border-[var(--ui-border)] pt-5">
-        <div className="flex items-start justify-between gap-3">
-          <SectionTitle desc="恢复前会自动创建保护点；带锁标记的系统快照由系统保留，不能删除。">快照列表</SectionTitle>
-          {!loading && !loadError && <span className="settings-count-badge shrink-0">{backups.length} 个</span>}
-        </div>
-        {loading ? (
-          <LoadingState label="正在读取快照" rows={2} />
-        ) : loadError ? (
-          <p className="text-sm leading-6 text-[var(--ui-text-muted)]">快照列表暂时不可用。修复连接后点击“刷新列表”，不要根据当前页面判断服务器上是否有快照。</p>
-        ) : backups.length === 0 ? (
-          <p className="text-sm leading-6 text-[var(--ui-text-muted)]">暂无快照。创建后，这里会显示恢复、下载和保护状态。</p>
-        ) : (
-          <div className="settings-backup-list" role="list" aria-busy={busy === "refresh" || reloadPending}>
-            {backups.map((backup, index) => {
-              const downloadBusy = busy === `download:${backup.name}`;
-              const deleteBusy = busy === `delete:${backup.name}`;
-              const restoreBusy = busy === `restore:${backup.name}`;
-              const isProtected = backup.protected ?? (
-                backup.kind === "automated"
-                || backup.kind === "pre_upgrade"
-                || backup.kind === "pre_restore"
-                || backup.name.startsWith("daily-summary-auto-")
-                || backup.name.startsWith("pre-upgrade-")
-                || backup.name.startsWith("pre-restore-")
-                || backup.name === "daily-summary-latest.db"
-              );
-              const kindLabel = backup.kind === "pre_restore"
-                ? "恢复前保护点"
-                : backup.kind === "pre_upgrade"
-                  ? "升级前保护点"
-                  : backup.kind === "automated"
-                    ? "自动快照"
-                    : "手动快照";
-              return (
-                <div key={backup.name} className="settings-backup-row" role="listitem">
-                  <div className="settings-backup-row-main min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="max-w-full truncate font-mono text-sm font-medium text-[var(--ui-text)]">{backup.name}</p>
-                      <span className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${isProtected ? "ui-status-muted" : "ui-status-accent"}`}>
-                        {isProtected ? <LockKeyhole size={11} /> : <ShieldCheck size={11} />}
-                        {isProtected ? `系统保护 · ${kindLabel}` : kindLabel}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-xs leading-5 text-[var(--ui-text-subtle)]">
-                      {formatSize(backup.size_bytes)} · {formatBackupDate(backup.created_at)}{index === 0 ? " · 最近创建" : ""}
-                    </p>
-                  </div>
-                  <div className="settings-row-actions grid gap-2 sm:grid-cols-3">
-                    <SecondaryBtn
-                      onClick={() => void restore(backup)}
-                      disabled={busy !== null || reloadPending}
-                      title="用此快照替换当前数据"
-                      className="settings-row-action text-xs"
-                    >
-                      <RotateCcw size={13} /> {restoreBusy ? "恢复中…" : "恢复"}
-                    </SecondaryBtn>
-                    <SecondaryBtn onClick={() => void download(backup.name)} disabled={busy !== null || reloadPending} className="settings-row-action text-xs">
-                      <Download size={13} /> {downloadBusy ? "准备中…" : "下载"}
-                    </SecondaryBtn>
-                    <DangerBtn
-                      onClick={() => void deleteBackup(backup)}
-                      disabled={busy !== null || reloadPending || isProtected}
-                      title={isProtected ? "系统保护备份不能删除" : "删除此备份"}
-                      className="settings-row-action text-xs"
-                    >
-                      {isProtected ? <LockKeyhole size={13} /> : <Trash2 size={13} />} {isProtected ? "系统保护" : deleteBusy ? "删除中…" : "删除备份"}
-                    </DangerBtn>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
+    <Card>
+      <div className="settings-section-header">
+        <SectionTitle desc="快照保存在服务器，用于将业务数据恢复到某个时间点。">服务器快照</SectionTitle>
+        <Button size="small" variant="ghost" onClick={() => void refresh()} disabled={disabled} loading={busy === "refresh"}>
+          {busy !== "refresh" && <RefreshCw size={16} aria-hidden="true" />}
+          {busy === "refresh" ? "读取中…" : "刷新列表"}
+        </Button>
       </div>
-      </Card>
+      <div className="settings-backup-toolbar">
+        {newest && !loadError && <p className="settings-help">最近创建于 {formatBackupDate(newest.created_at)}{stale ? " · 已超过 7 天" : ""}</p>}
+        <PrimaryBtn onClick={create} loading={busy === "create"} disabled={disabled}>
+          {busy !== "create" && <Plus size={16} aria-hidden="true" />}
+          {busy === "create" ? "创建中…" : "创建服务器快照"}
+        </PrimaryBtn>
+      </div>
+      {msg && <div className="mb-4"><StatusBox message={msg} tone={tone} /></div>}
+      {loading ? (
+        <LoadingState label="正在读取快照" rows={2} />
+      ) : loadError ? (
+        <StatusBox tone="bad" message={`无法读取快照：${loadError}`} />
+      ) : backups.length === 0 ? (
+        <p className="settings-note">暂无服务器快照。</p>
+      ) : (
+        <div role="list" aria-label="快照列表" aria-busy={disabled}>
+          {backups.map(backup => {
+            const isProtected = backup.protected ?? (
+              backup.kind === "automated"
+              || backup.kind === "pre_upgrade"
+              || backup.kind === "pre_restore"
+              || backup.name.startsWith("daily-summary-auto-")
+              || backup.name.startsWith("pre-upgrade-")
+              || backup.name.startsWith("pre-restore-")
+              || backup.name === "daily-summary-latest.db"
+            );
+            const kind = backup.kind === "pre_restore" ? "恢复前保护点"
+              : backup.kind === "pre_upgrade" ? "升级前保护点"
+                : backup.kind === "automated" ? "自动快照"
+                  : "手动快照";
+            return (
+              <div key={backup.name} className="settings-backup-row" role="listitem">
+                <div className="min-w-0">
+                  <p className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+                    {formatBackupDate(backup.created_at)}
+                    {isProtected && <LockKeyhole size={14} aria-label="系统保护" />}
+                  </p>
+                  <p className="settings-help">{kind} · {formatSize(backup.size_bytes)}</p>
+                  <code className="block text-xs text-[var(--ui-text-muted)]">{backup.name}</code>
+                </div>
+                <div className="settings-row-actions">
+                  <Button size="small" onClick={() => void download(backup.name)} disabled={disabled} loading={busy === `download:${backup.name}`}>
+                    {busy !== `download:${backup.name}` && <Download size={15} aria-hidden="true" />}下载
+                  </Button>
+                  <Button size="small" onClick={() => void restore(backup)} disabled={disabled} loading={busy === `restore:${backup.name}`}>恢复</Button>
+                  {!isProtected && <Button size="small" variant="danger" onClick={() => void deleteBackup(backup)} disabled={disabled} loading={busy === `delete:${backup.name}`}>删除备份</Button>}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
       {dialog}
-    </div>
+    </Card>
   );
 }

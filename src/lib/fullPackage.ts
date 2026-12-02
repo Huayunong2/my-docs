@@ -73,9 +73,6 @@ export function validateFullPackageManifest(value: unknown) {
   const manifest = value as Record<string, unknown>;
   if (manifest.formatVersion !== 1) throw new Error("不支持此迁移包版本。");
   if (manifest.dataFile !== "data.json") throw new Error("迁移包缺少业务数据文件。");
-  if (!manifest.preferences || typeof manifest.preferences !== "object") throw new Error("迁移包缺少壁纸分配。");
-  if (!Array.isArray(manifest.assets) || !Array.isArray(manifest.presets)) throw new Error("迁移包中的壁纸清单无效。");
-  if (manifest.assets.length > 1024 || manifest.presets.length > 30) throw new Error("迁移包中的壁纸或方案数量超出上限。");
   const summary = manifest.summary;
   if (!summary || typeof summary !== "object") throw new Error("迁移包缺少预览摘要。");
   const counts = summary as Record<string, unknown>;
@@ -87,8 +84,5 @@ export function validateFullPackageManifest(value: unknown) {
     formatVersion: 1;
     dataFile: "data.json";
     summary: { articleCount: number; reviewCount: number; knowledgeCount: number; dateRange: string };
-    preferences: unknown;
-    assets: Array<{ metadata?: { name?: string } }>;
-    presets: unknown[];
   };
 }

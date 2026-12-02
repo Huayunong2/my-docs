@@ -88,7 +88,7 @@ fn create_backup_sync(db: AppState) -> Result<BackupMeta, (StatusCode, String)> 
     let mut db = db
         .lock()
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    db.snapshot_without_wallpapers_to(&path)
+    db.snapshot_to(path.to_string_lossy().as_ref())
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     drop(db);
 
@@ -240,7 +240,7 @@ fn restore_backup_sync(
         let _ = fs::remove_dir_all(&restore_state_dir);
         return Err((StatusCode::INTERNAL_SERVER_ERROR, error));
     }
-    if let Err(error) = database.snapshot_without_wallpapers_to(&pre_restore_path) {
+    if let Err(error) = database.snapshot_to(pre_restore_path.to_string_lossy().as_ref()) {
         let _ = fs::remove_file(&pre_restore_path);
         let _ = fs::remove_dir_all(&restore_state_dir);
         return Err((StatusCode::INTERNAL_SERVER_ERROR, error.to_string()));
@@ -267,8 +267,7 @@ fn restore_backup_sync(
 
     let restore_result = database
         .restore_from_snapshot(&source)
-        .and_then(|()| database.initialize())
-        .and_then(|()| database.restore_wallpaper_state_from_snapshot(&restore_state_path));
+        .and_then(|()| database.initialize());
     if let Err(restore_error) = restore_result {
         let rollback_result = database.restore_from_snapshot(&restore_state_path);
         if rollback_result.is_ok() {
@@ -288,7 +287,7 @@ fn restore_backup_sync(
     if let Err(error) = fs::remove_dir_all(&restore_state_dir) {
         return Err((
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("数据已恢复，但临时壁纸保护文件无法清除：{error}"),
+            format!("数据已恢复，但临时保护文件无法清除：{error}"),
         ));
     }
 
@@ -299,7 +298,7 @@ fn restore_backup_sync(
             .lock()
             .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
         database
-            .snapshot_without_wallpapers_to(&latest_snapshot)
+            .snapshot_to(latest_snapshot.to_string_lossy().as_ref())
             .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
     }
     let latest_result = backup_policy::publish_latest_snapshot(&latest_snapshot, &latest);

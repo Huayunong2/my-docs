@@ -40,7 +40,6 @@ import {
   useConfirmDialog,
 } from "./ui/Feedback";
 import WorkspaceHeader from "./workspace/WorkspaceHeader";
-import { WallpaperSurface } from "./workspace/WallpaperSurface";
 import { Tabs, TabsList, TabsTrigger } from "./ui/tabs";
 import {
   Select,
@@ -771,7 +770,7 @@ export default function ReviewsPage({
             新草稿不会覆盖已确认内容。
           </p>
         </aside>
-        <WallpaperSurface as="section" target="reviews.archive" className="rp-main">
+        <section className="rp-main">
           <div className="rp-library-heading">
             <div>
               <span className="wb-eyebrow">复盘档案</span>
@@ -1011,7 +1010,7 @@ export default function ReviewsPage({
               </>
             )}
           </div>
-        </WallpaperSurface>
+        </section>
       </div>
       {editingReview && (
         <ReviewViewerModal

@@ -4,7 +4,7 @@ import * as api from "../../lib/api";
 import { normalizeTags, parseTags } from "../../lib/tags";
 import { readFullPackageManifest, validateFullPackageManifest } from "../../lib/fullPackage";
 import { useConfirmDialog } from "../ui/Feedback";
-import { Card, PrimaryBtn, SecondaryBtn, SectionTitle, StatusBox, type Tone } from "./shared";
+import { Card, PrimaryBtn, SecondaryBtn, SectionTitle, StatusBox, formatSize, type Tone } from "./shared";
 
 type ArticleImport = {
   date: string;
@@ -26,8 +26,6 @@ type ImportPreview = {
   data: unknown;
   articles?: ArticleImport[];
   packageFile?: File;
-  wallpaperAssetCount?: number;
-  wallpaperPresetCount?: number;
 };
 
 type MessageScope = "export" | "import";
@@ -117,20 +115,12 @@ async function loadAllArticleIds() {
   throw new Error("记录数量超出单次导出的安全范围，请使用完整归档下载。");
 }
 
-function formatBytes(bytes: number) {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-}
-
 export default function ExportPanel({
   onBackupCreated,
   onDirtyChange,
-  onWallpaperImported,
 }: {
   onBackupCreated?: () => void;
   onDirtyChange?: (dirty: boolean) => void;
-  onWallpaperImported?: () => Promise<boolean>;
 }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState("");
@@ -138,11 +128,24 @@ export default function ExportPanel({
   const [messageScope, setMessageScope] = useState<MessageScope>("export");
   const [pendingImport, setPendingImport] = useState<ImportPreview | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const fileButtonRef = useRef<HTMLButtonElement>(null);
+  const previewRef = useRef<HTMLHeadingElement>(null);
+  const lastPreview = useRef<ImportPreview | null>(null);
   const { confirm, dialog } = useConfirmDialog();
 
   useEffect(() => {
     onDirtyChange?.(pendingImport !== null);
   }, [onDirtyChange, pendingImport]);
+
+  useEffect(() => {
+    if (pendingImport && pendingImport !== lastPreview.current) {
+      lastPreview.current = pendingImport;
+      previewRef.current?.focus();
+    } else if (!pendingImport && !busy && lastPreview.current) {
+      lastPreview.current = null;
+      fileButtonRef.current?.focus();
+    }
+  }, [pendingImport, busy]);
 
   const exportSelectedArticles = async (kind: "markdown" | "json") => {
     if (busy) return;
@@ -176,7 +179,7 @@ export default function ExportPanel({
     if (busy) return;
     setMessageScope("export");
     setBusy("full");
-    setMsg("正在逐步打包完整数据与壁纸…");
+    setMsg("正在准备完整数据迁移包…");
     setTone("neutral");
     try {
       const blob = await api.downloadFullPackage();
@@ -186,7 +189,7 @@ export default function ExportPanel({
       anchor.download = `daily-summary-full-${new Date().toISOString().slice(0, 10)}.zip`;
       anchor.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-      setMsg("完整迁移包已开始下载，包含今日记录、周期回顾、知识条目与壁纸数据。");
+      setMsg("完整迁移包已开始下载，包含今日记录、周期回顾和知识条目。");
       setTone("good");
     } catch (e) {
       setMsg(`导出失败：${api.getErrorMessage(e)}`);
@@ -218,15 +221,13 @@ export default function ExportPanel({
           dateRange: manifest.summary.dateRange,
           data: null,
           packageFile: file,
-          wallpaperAssetCount: manifest.assets.length,
-          wallpaperPresetCount: manifest.presets.length,
         });
       } else {
         if (file.size > MAX_IMPORT_FILE_BYTES) throw new Error("JSON 文件超过 10 MB；请使用完整 ZIP 迁移包，或拆分后分批导入。");
         const data = JSON.parse(await file.text()) as unknown;
         setPendingImport(buildImportPreview(data, file));
       }
-      setMsg("文件已读取，请检查导入预览。读取过程没有写入服务器。");
+      setMsg("");
       setTone("neutral");
     } catch (e) {
       setPendingImport(null);
@@ -242,14 +243,11 @@ export default function ExportPanel({
     if (!pendingImport || busy) return;
     setMessageScope("import");
     const summary = `${pendingImport.articleCount} 条记录、${pendingImport.reviewCount} 篇周期回顾、${pendingImport.knowledgeCount} 个知识条目`;
-    const packageSummary = pendingImport.kind === "package"
-      ? `，以及 ${pendingImport.wallpaperAssetCount ?? 0} 张壁纸和 ${pendingImport.wallpaperPresetCount ?? 0} 组壁纸方案。完整迁移包会替换服务器壁纸图库、分配和方案；业务数据按现有导入规则处理。`
-      : "。";
     const ok = await confirm({
       title: "确认导入数据",
-      message: `将导入 ${summary}${packageSummary}
+      message: `将导入 ${summary}。
 
-服务器会在任何数据写入前创建可恢复快照。继续？`,
+服务器将在写入前创建恢复点。`,
       confirmText: "创建快照并导入",
       danger: true,
     });
@@ -260,14 +258,9 @@ export default function ExportPanel({
     setTone("neutral");
     try {
       if (pendingImport.kind === "package") {
-        const currentWallpaperState = await api.getWallpaperSnapshot();
-        const result = await api.importFullPackage(
-          pendingImport.packageFile!,
-          currentWallpaperState.revision,
-        );
+        const result = await api.importFullPackage(pendingImport.packageFile!);
         onBackupCreated?.();
-        await onWallpaperImported?.();
-        setMsg(`导入完成：${result.importedArticles} 条记录、${result.importedReviews} 篇周期回顾、${result.importedKnowledgeCards} 个知识条目、${result.wallpaperAssets} 张壁纸、${result.wallpaperPresets} 组方案。导入前快照：${result.snapshotName}`);
+        setMsg(`导入完成：${result.importedArticles} 条记录、${result.importedReviews} 篇周期回顾、${result.importedKnowledgeCards} 个知识条目。导入前快照：${result.snapshotName}`);
       } else {
         const snapshot = await api.createBackup();
         onBackupCreated?.();
@@ -294,73 +287,68 @@ export default function ExportPanel({
   const busyLabel = busy === "full" ? "生成中…" : busy === "markdown" ? "准备中…" : busy === "json" ? "生成中…" : busy === "import" ? "导入中…" : "";
 
   return (
-    <div className="settings-panel-stack flex min-w-0 flex-col gap-5">
-      <Card className="settings-export-card">
-        <SectionTitle desc="完整 ZIP 迁移包包含业务数据与壁纸；Markdown 和 JSON 适合单独处理记录。">文件导出</SectionTitle>
+    <div className="settings-panel-stack">
+      <Card>
+        <SectionTitle>导出数据</SectionTitle>
         {messageScope === "export" && msg && <div className="mb-4"><StatusBox message={msg} tone={tone} /></div>}
         <div className="settings-export-list" role="list">
-          <div className="settings-export-row settings-export-row-featured" role="listitem">
-            <span className="settings-export-row-icon settings-export-row-icon-accent" aria-hidden="true"><FileArchive size={17} /></span>
+          <div className="settings-export-row" role="listitem">
+            <span className="settings-export-row-icon" aria-hidden="true"><FileArchive size={17} /></span>
             <div className="settings-export-row-copy min-w-0">
               <p className="text-sm font-semibold text-[var(--ui-text)]">完整迁移包</p>
-              <p className="mt-1 text-xs leading-5 text-[var(--ui-text-muted)]">包含今日记录、周期回顾、知识条目、复习数据、壁纸图片、组件分配和保存方案。</p>
+              <p className="mt-1 text-xs leading-5 text-[var(--ui-text-muted)]">用于跨服务器迁移今日记录、周期回顾和知识条目。</p>
             </div>
-            <PrimaryBtn onClick={() => void exportFull()} disabled={busy !== null} className="settings-action-button shrink-0">
-              <FileArchive size={15} /> {busy === "full" ? busyLabel : "下载 ZIP"}
+            <PrimaryBtn onClick={() => void exportFull()} disabled={busy !== null}>
+              {busy === "full" ? busyLabel : "下载迁移包"}
             </PrimaryBtn>
           </div>
           <div className="settings-export-row" role="listitem">
             <span className="settings-export-row-icon" aria-hidden="true"><Download size={16} /></span>
             <div className="settings-export-row-copy min-w-0">
               <p className="text-sm font-semibold text-[var(--ui-text)]">Markdown 记录</p>
-              <p className="mt-1 text-xs leading-5 text-[var(--ui-text-muted)]">把今日记录下载为 Markdown ZIP；单次最多 500 条。</p>
+              <p className="mt-1 text-xs leading-5 text-[var(--ui-text-muted)]">将今日记录保存为 Markdown 文件，最多 500 条。</p>
             </div>
-            <SecondaryBtn onClick={() => void exportSelectedArticles("markdown")} disabled={busy !== null} aria-label="下载 Markdown ZIP" title="下载 Markdown ZIP" className="settings-action-button shrink-0">
-              <Download size={15} /> {busy === "markdown" ? busyLabel : "下载 ZIP"}
+            <SecondaryBtn onClick={() => void exportSelectedArticles("markdown")} disabled={busy !== null} aria-label="下载 Markdown ZIP" title="下载 Markdown ZIP">
+              {busy === "markdown" ? busyLabel : "下载 Markdown"}
             </SecondaryBtn>
           </div>
           <div className="settings-export-row" role="listitem">
             <span className="settings-export-row-icon" aria-hidden="true"><FileJson size={16} /></span>
             <div className="settings-export-row-copy min-w-0">
               <p className="text-sm font-semibold text-[var(--ui-text)]">JSON 记录</p>
-              <p className="mt-1 text-xs leading-5 text-[var(--ui-text-muted)]">下载到当前设备，适合脚本处理；单次最多 500 条。</p>
+              <p className="mt-1 text-xs leading-5 text-[var(--ui-text-muted)]">用于脚本处理今日记录，最多 500 条。</p>
             </div>
-            <SecondaryBtn onClick={() => void exportSelectedArticles("json")} disabled={busy !== null} className="settings-action-button shrink-0">
-              <FileJson size={15} /> {busy === "json" ? busyLabel : "下载 JSON"}
+            <SecondaryBtn onClick={() => void exportSelectedArticles("json")} disabled={busy !== null}>
+              {busy === "json" ? busyLabel : "下载 JSON"}
             </SecondaryBtn>
           </div>
         </div>
       </Card>
 
-      <Card className="settings-import-card">
-        <div className="flex items-start justify-between gap-3">
-          <SectionTitle desc="JSON 与 ZIP 都会先展示摘要；确认后创建恢复点并导入。完整 ZIP 会同时迁移壁纸。">导入数据</SectionTitle>
-          <span className="settings-risk-badge shrink-0">会写入服务器</span>
-        </div>
-        {messageScope === "import" && msg && <div className="mb-3"><StatusBox message={msg} tone={tone} /></div>}
-        <p className="text-sm leading-6 text-[var(--ui-text-muted)]">完整 ZIP 可包含壁纸与方案，最大 512 MiB；旧 JSON 归档继续支持，最大 10 MiB。确认导入后服务器会先创建可恢复快照。</p>
-        <input ref={fileRef} type="file" accept="application/zip,.zip,application/json,.json" onChange={(event) => void handleImport(event)} className="hidden" />
-        <div className="settings-import-trigger mt-4 flex flex-col gap-2 sm:flex-row sm:items-center">
-          <SecondaryBtn onClick={() => fileRef.current?.click()} disabled={busy !== null} className="settings-action-button shrink-0">
-            <Upload size={15} /> {busy === "read" ? "读取中…" : "选择 ZIP 迁移包或 JSON 文件"}
+      <Card>
+        <SectionTitle desc="选取文件后先核对摘要，确认导入时会创建恢复点。">导入数据</SectionTitle>
+        {messageScope === "import" && msg && <div className="mb-4"><StatusBox message={msg} tone={tone} /></div>}
+        <input ref={fileRef} type="file" accept="application/zip,.zip,application/json,.json" onChange={event => void handleImport(event)} className="hidden" />
+        <div className="settings-inline-fields items-center">
+          <SecondaryBtn ref={fileButtonRef} onClick={() => fileRef.current?.click()} disabled={busy !== null}>
+            <Upload size={16} aria-hidden="true" />{busy === "read" ? "读取中…" : "选择文件"}
           </SecondaryBtn>
-          <span className="text-xs text-[var(--ui-text-subtle)]">读取文件不会立即写入服务器</span>
+          <p className="settings-help">ZIP 迁移包 ≤512 MiB · JSON 归档 ≤10 MiB</p>
         </div>
         {pendingImport && (
           <div className="settings-import-preview mt-5 border-t border-[var(--ui-border)] pt-5">
-            <SectionTitle desc="以下只是文件摘要，尚未写入服务器。确认后会先创建一个可恢复的服务器快照。">导入预览</SectionTitle>
-            <div className="ui-alert-warn text-sm leading-6">
-              导入可能新增或更新已有数据。请确认文件来源可信，并核对数量和日期范围。
-            </div>
+            <h4 ref={previewRef} tabIndex={-1} className="mb-3 text-base font-semibold">导入预览</h4>
+            <StatusBox tone="warn" message={pendingImport.kind === "package"
+              ? "导入可能更新已有业务数据。请核对摘要后继续。"
+              : "导入可能新增或更新已有数据。请核对数量和日期。"} />
             <dl className="settings-preview-grid mt-4 grid gap-x-5 gap-y-3 sm:grid-cols-2">
               <PreviewItem label="文件" value={pendingImport.fileName} />
-              <PreviewItem label="文件大小" value={formatBytes(pendingImport.sizeBytes)} />
+              <PreviewItem label="文件大小" value={formatSize(pendingImport.sizeBytes)} />
               <PreviewItem label="格式 / 版本" value={pendingImport.version} />
               <PreviewItem label="记录日期" value={pendingImport.dateRange} />
               <PreviewItem label="今日记录" value={`${pendingImport.articleCount} 条`} />
               <PreviewItem label="周期回顾" value={`${pendingImport.reviewCount} 篇`} />
               <PreviewItem label="知识条目" value={`${pendingImport.knowledgeCount} 个`} />
-              {pendingImport.kind === "package" && <PreviewItem label="壁纸与方案" value={`${pendingImport.wallpaperAssetCount ?? 0} 张 · ${pendingImport.wallpaperPresetCount ?? 0} 组`} />}
             </dl>
             <div className="mt-5 flex flex-col gap-2 sm:flex-row sm:justify-end">
               <SecondaryBtn onClick={() => setPendingImport(null)} disabled={busy !== null}>取消导入</SecondaryBtn>

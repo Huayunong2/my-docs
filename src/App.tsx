@@ -10,7 +10,6 @@ import {
   useMemo,
   useState,
   useRef,
-  type CSSProperties,
 } from "react";
 import { MotionConfig } from "framer-motion";
 import { Outlet, useLocation, useNavigate as useRouterNavigate } from "@tanstack/react-router";
@@ -18,79 +17,12 @@ import { useQuery } from "@tanstack/react-query";
 import { Toaster, toast } from "sonner";
 import WorkspaceInteractions from "./components/workspace/WorkspaceInteractions";
 import AiTaskLauncher from "./components/workspace/AiTaskLauncher";
-import { WallpaperSurfaceProvider } from "./components/workspace/WallpaperSurface";
 import { pageShortcuts, isInteractionBlocked } from "./lib/navigationInteractions";
 import Sidebar from "./components/Sidebar";
 const CommandPalette=lazy(()=>import("./components/CommandPalette"));
 import * as api from "./lib/api";
-import { wallpaperConnectionMessage } from "./lib/wallpaperSyncStatus";
-import { useResponsiveWallpaperImage } from "./lib/useResponsiveWallpaperImage";
 import { connectionReturnStorageKey, readLocalStorage, readSessionStorage, removeSessionStorage, writeLocalStorage } from "./lib/storage";
 import { colorSchemeForMode, nextExplicitThemeMode, resolveDarkTheme, themeColorForMode, type ThemeMode } from "./lib/theme";
-import {
-  defaultWallpaperPreferences,
-  defaultWallpaperPreference,
-  defaultWallpaperSurfacePreference,
-  findWallpaperPreset,
-  loadLocalWallpaperMigrationSource,
-  wallpaperIdForDate,
-  wallpaperModuleForPage,
-  wallpaperModules,
-  type WallpaperApplyMode,
-  type WallpaperAssignmentTargetId,
-  type WallpaperAssetDraft,
-  type WallpaperAssetMetadata,
-  type WallpaperPreferenceValue,
-  type WallpaperPreferences,
-  type WallpaperPreset,
-  type WallpaperSnapshot,
-  type LocalWallpaperMigrationSource,
-} from "./lib/wallpapers";
-
-function wallpaperSnapshotCacheKey(): string {
-  return "daily-summary-wallpaper-snapshot-v1:" + encodeURIComponent(api.getServerUrl());
-}
-
-function readCachedWallpaperSnapshot(): WallpaperSnapshot | null {
-  try {
-    const raw = readLocalStorage(wallpaperSnapshotCacheKey());
-    if (!raw) return null;
-    const value = JSON.parse(raw) as Partial<WallpaperSnapshot>;
-    if (
-      typeof value.revision !== "number" ||
-      !value.preferences ||
-      !Array.isArray(value.assets) ||
-      !Array.isArray(value.presets)
-    ) return null;
-    return { ...value, hasUserData: value.hasUserData === true } as WallpaperSnapshot;
-  } catch {
-    return null;
-  }
-}
-
-function migrationCompleteKey(): string {
-  return "daily-summary-wallpaper-migrated:" + encodeURIComponent(api.getServerUrl());
-}
-
-function localWallpaperScanKey(): string {
-  return "daily-summary-wallpaper-local-scan:" + encodeURIComponent(api.getServerUrl());
-}
-
-function serverHasUserWallpaperData(snapshot: WallpaperSnapshot): boolean {
-  return snapshot.hasUserData;
-}
-
-function emptyWallpaperSnapshot(): WallpaperSnapshot {
-  return {
-    revision: 0,
-    hasUserData: false,
-    storageUsedBytes: 0,
-    storageQuotaBytes: 256 * 1024 * 1024,
-    preferences: defaultWallpaperPreferences(),
-    assets: [],
-    presets: [],
-  };
-}
 
 export type Page = "today" | "history" | "archive" | "search" | "stats" | "reviews" | "review" | "knowledge" | "settings";
 export type { ThemeMode } from "./lib/theme";
@@ -173,34 +105,6 @@ export interface AppShellContextValue {
   onChangeThemeMode: (mode: ThemeMode) => void;
   accentTheme: string;
   onChangeAccentTheme: (theme: string) => void;
-  wallpaperPreferences: WallpaperPreferences;
-  wallpaperPreferencesReady: boolean;
-  wallpaperStorageError: string | null;
-  wallpaperReadOnly: boolean;
-  wallpaperRevision: number;
-  wallpaperStorageUsedBytes: number;
-  wallpaperStorageQuotaBytes: number;
-  localWallpaperMigration: { source: LocalWallpaperMigrationSource; serverHasUserData: boolean } | null;
-  onMigrateLocalWallpaper: () => Promise<boolean>;
-  onRefreshWallpaperSnapshot: () => Promise<boolean>;
-  wallpaperAssets: WallpaperAssetMetadata[];
-  wallpaperPresets: WallpaperPreset[];
-  onChangeWallpaperPreference: (
-    target: WallpaperAssignmentTargetId,
-    preference: WallpaperPreferenceValue,
-  ) => Promise<boolean>;
-  onApplyWallpaperAssets: (
-    targets: WallpaperAssignmentTargetId[],
-    wallpaperIds: string[],
-    mode: WallpaperApplyMode,
-  ) => Promise<boolean>;
-  onAddWallpaperAsset: (asset: WallpaperAssetDraft) => Promise<boolean>;
-  onDeleteWallpaperAssets: (wallpaperIds: string[]) => Promise<boolean>;
-  onSaveWallpaperPreset: (name: string, presetId?: string) => Promise<boolean>;
-  onRenameWallpaperPreset: (presetId: string, name: string) => Promise<boolean>;
-  onDeleteWallpaperPreset: (presetId: string) => Promise<boolean>;
-  onApplyWallpaperPreset: (presetId: string | null) => Promise<boolean>;
-  onResetWallpaper: (target: WallpaperAssignmentTargetId) => Promise<boolean>;
 }
 
 const AppShellContext = createContext<AppShellContextValue | null>(null);
@@ -233,106 +137,7 @@ export function AppShell() {
     if (typeof window !== "undefined") return readLocalStorage("accentTheme") || "";
     return "";
   });
-  const [wallpaperSnapshot, setWallpaperSnapshot] = useState<WallpaperSnapshot>(
-    () => readCachedWallpaperSnapshot() ?? emptyWallpaperSnapshot(),
-  );
-  const [wallpaperStorageError, setWallpaperStorageError] = useState<string | null>(null);
-  const [wallpaperReadOnly, setWallpaperReadOnly] = useState(false);
-  const [wallpaperPreferencesReady, setWallpaperPreferencesReady] = useState(false);
-  const [wallpaperAssetsRevision, setWallpaperAssetsRevision] = useState(0);
-  const [localWallpaperMigrationSource, setLocalWallpaperMigrationSource] = useState<LocalWallpaperMigrationSource | null>(null);
-  const [wallpaperDate, setWallpaperDate] = useState(() => new Date());
-  const wallpaperRevisionRef = useRef(wallpaperSnapshot.revision);
-  const snapshotRequestRef = useRef(0);
-  const localMigrationScanRef = useRef(false);
-  const assetSignatureRef = useRef(JSON.stringify(wallpaperSnapshot.assets));
   const dark = resolveDarkTheme(themeMode, systemDark);
-  const wallpaperPreferences = wallpaperSnapshot.preferences;
-  const wallpaperAssets = wallpaperSnapshot.assets;
-  const wallpaperPresets = wallpaperSnapshot.presets;
-
-  const applyWallpaperSnapshot = useCallback((next: WallpaperSnapshot) => {
-    const nextAssetSignature = JSON.stringify(next.assets);
-    if (assetSignatureRef.current !== nextAssetSignature) {
-      assetSignatureRef.current = nextAssetSignature;
-      setWallpaperAssetsRevision((revision) => revision + 1);
-    }
-    setWallpaperSnapshot(next);
-    wallpaperRevisionRef.current = next.revision;
-    writeLocalStorage(wallpaperSnapshotCacheKey(), JSON.stringify(next));
-    setWallpaperReadOnly(false);
-    setWallpaperStorageError(null);
-    setWallpaperPreferencesReady(true);
-  }, []);
-
-  const refreshWallpaperSnapshot = useCallback(async () => {
-    const requestId = ++snapshotRequestRef.current;
-    try {
-      const next = await api.getWallpaperSnapshot();
-      if (requestId !== snapshotRequestRef.current) return false;
-      applyWallpaperSnapshot(next);
-      return true;
-    } catch (error) {
-      if (requestId !== snapshotRequestRef.current) return false;
-      const cached = readCachedWallpaperSnapshot();
-      if (cached) applyWallpaperSnapshot(cached);
-      setWallpaperReadOnly(true);
-      setWallpaperPreferencesReady(true);
-      setWallpaperStorageError(
-        wallpaperConnectionMessage(error instanceof api.ApiError ? error.status : 0, !!cached),
-      );
-      return false;
-    }
-  }, [applyWallpaperSnapshot]);
-
-  useEffect(() => {
-    void refreshWallpaperSnapshot();
-    const refreshWhenAvailable = () => {
-      if (document.visibilityState === "visible") void refreshWallpaperSnapshot();
-    };
-    window.addEventListener("focus", refreshWhenAvailable);
-    document.addEventListener("visibilitychange", refreshWhenAvailable);
-    return () => {
-      snapshotRequestRef.current += 1;
-      window.removeEventListener("focus", refreshWhenAvailable);
-      document.removeEventListener("visibilitychange", refreshWhenAvailable);
-    };
-  }, [refreshWallpaperSnapshot]);
-
-  useEffect(() => {
-    if (!wallpaperPreferencesReady || wallpaperReadOnly || localMigrationScanRef.current) return;
-    const localMigrationId = readLocalStorage("daily-summary-wallpaper-migration-id");
-    const completedForServer = readLocalStorage(migrationCompleteKey());
-    const localScan = localWallpaperScanKey();
-    const localScanStatus = readLocalStorage(localScan);
-    if (
-      (localMigrationId && completedForServer === localMigrationId) ||
-      localScanStatus === "empty" ||
-      localScanStatus === "complete"
-    ) {
-      localMigrationScanRef.current = true;
-      return;
-    }
-    localMigrationScanRef.current = true;
-    let active = true;
-    void loadLocalWallpaperMigrationSource()
-      .then((source) => {
-        if (!active) return;
-        if (!source) {
-          writeLocalStorage(localScan, "empty");
-          return;
-        }
-        if (completedForServer === source.migrationId) return;
-        setLocalWallpaperMigrationSource(source);
-      })
-      .catch((error) => {
-        if (active) toast.error("无法读取此设备保存的旧壁纸；数据仍留在本机：" + api.getErrorMessage(error));
-      });
-    return () => {
-      active = false;
-      localMigrationScanRef.current = false;
-    };
-  }, [wallpaperPreferencesReady, wallpaperReadOnly]);
 
   // 侧栏「今日到期」角标：useQuery 缓存 + 每分钟自动刷新；失败时静默隐藏。
   const { data: dueCount } = useQuery({
@@ -376,112 +181,6 @@ export function AppShell() {
     setAccentTheme(theme);
     if (typeof window !== "undefined") writeLocalStorage("accentTheme", theme);
   }, []);
-  const runWallpaperMutation = useCallback(async (
-    mutate: (revision: number) => Promise<WallpaperSnapshot>,
-  ) => {
-    if (wallpaperReadOnly) return false;
-    try {
-      const next = await mutate(wallpaperRevisionRef.current);
-      snapshotRequestRef.current += 1;
-      applyWallpaperSnapshot(next);
-      return true;
-    } catch (error) {
-      if (error instanceof api.ApiError && error.status === 409) {
-        await refreshWallpaperSnapshot();
-        toast.warning("壁纸已在其他设备更新，已载入最新状态；请检查后重新操作。");
-      } else if (error instanceof api.ApiError && error.status === 0) {
-        setWallpaperReadOnly(true);
-        setWallpaperStorageError("服务器暂时无法连接。当前配置已切换为只读缓存；恢复连接后可以继续编辑。");
-        toast.error(error.userMessage);
-      } else {
-        toast.error(api.getErrorMessage(error));
-      }
-      return false;
-    }
-  }, [applyWallpaperSnapshot, refreshWallpaperSnapshot, wallpaperReadOnly]);
-
-  const changeWallpaperPreference = useCallback(
-    (target: WallpaperAssignmentTargetId, preference: WallpaperPreferenceValue) =>
-      runWallpaperMutation((revision) => api.updateWallpaperTarget(target, preference, revision)),
-    [runWallpaperMutation],
-  );
-  const applyWallpaperAssetsToTargets = useCallback(
-    (targets: WallpaperAssignmentTargetId[], wallpaperIds: string[], mode: WallpaperApplyMode) =>
-      runWallpaperMutation((revision) => api.applyWallpapersToTargets(targets, wallpaperIds, mode, revision)),
-    [runWallpaperMutation],
-  );
-  const addWallpaperAsset = useCallback(
-    (asset: WallpaperAssetDraft) => runWallpaperMutation((revision) => api.uploadWallpaperAsset(asset, revision)),
-    [runWallpaperMutation],
-  );
-  const deleteWallpaperAssetsFromLibrary = useCallback(
-    (wallpaperIds: string[]) => runWallpaperMutation((revision) => api.deleteWallpaperAssets(wallpaperIds, revision)),
-    [runWallpaperMutation],
-  );
-  const saveWallpaperPreset = useCallback(
-    (name: string, presetId?: string) => runWallpaperMutation((revision) =>
-      presetId
-        ? api.updateWallpaperPreset(presetId, name, revision)
-        : api.saveWallpaperPreset(name, revision),
-    ),
-    [runWallpaperMutation],
-  );
-  const renameWallpaperPresetInLibrary = useCallback(
-    (presetId: string, name: string) => runWallpaperMutation((revision) => api.renameWallpaperPreset(presetId, name, revision)),
-    [runWallpaperMutation],
-  );
-  const deleteWallpaperPresetFromLibrary = useCallback(
-    (presetId: string) => runWallpaperMutation((revision) => api.deleteWallpaperPreset(presetId, revision)),
-    [runWallpaperMutation],
-  );
-  const applyWallpaperPresetToLibrary = useCallback(
-    (presetId: string | null) => runWallpaperMutation((revision) => {
-      if (!presetId) return api.restoreWallpaperDefaults(revision);
-      const preset = findWallpaperPreset(presetId, wallpaperPresets);
-      if (!preset) throw new Error("找不到此壁纸方案，请刷新后重试。");
-      if (preset.source === "built-in") {
-        return api.replaceWallpaperPreferences(preset.preferences, revision);
-      }
-      return api.applyWallpaperPreset(presetId, revision);
-    }),
-    [runWallpaperMutation, wallpaperPresets],
-  );
-  const resetWallpaperTarget = useCallback(
-    (target: WallpaperAssignmentTargetId) => runWallpaperMutation((revision) => {
-      const isModule = wallpaperModules.some((module) => module.id === target);
-      const fallback = isModule
-        ? defaultWallpaperPreference(target as (typeof wallpaperModules)[number]["id"])
-        : defaultWallpaperSurfacePreference();
-      return api.updateWallpaperTarget(target, fallback, revision);
-    }),
-    [runWallpaperMutation],
-  );
-
-  const migrateLocalWallpaper = useCallback(async () => {
-    const source = localWallpaperMigrationSource;
-    if (!source || wallpaperReadOnly) return false;
-    try {
-      const next = await api.migrateLocalWallpaperState(source, wallpaperRevisionRef.current);
-      snapshotRequestRef.current += 1;
-      applyWallpaperSnapshot(next);
-      writeLocalStorage(migrationCompleteKey(), source.migrationId);
-      writeLocalStorage(localWallpaperScanKey(), "complete");
-      setLocalWallpaperMigrationSource(null);
-      return true;
-    } catch (error) {
-      if (error instanceof api.ApiError && error.status === 409) {
-        await refreshWallpaperSnapshot();
-        toast.warning("服务器壁纸已在其他设备更新；本机数据仍保留，请确认后重试迁移。");
-      } else if (error instanceof api.ApiError && error.status === 0) {
-        setWallpaperReadOnly(true);
-        setWallpaperStorageError("服务器暂时无法连接。本机壁纸数据仍保留，连接恢复后可以重试迁移。");
-      } else {
-        toast.error(api.getErrorMessage(error));
-      }
-      return false;
-    }
-  }, [applyWallpaperSnapshot, localWallpaperMigrationSource, refreshWallpaperSnapshot, wallpaperReadOnly]);
-
   const go = useCallback((to: string, search: Record<string, unknown> = {}, params?: Record<string, string>) => {
     void routerNavigate({
       to: to as never,
@@ -652,16 +351,6 @@ export function AppShell() {
 
   const returnFromConnectionSettings = useCallback((message?: string) => {
     if (message) toast.success(message);
-    setWallpaperSnapshot(emptyWallpaperSnapshot());
-    wallpaperRevisionRef.current = 0;
-    assetSignatureRef.current = JSON.stringify([]);
-    setWallpaperAssetsRevision((revision) => revision + 1);
-    setWallpaperReadOnly(false);
-    setWallpaperStorageError(null);
-    setWallpaperPreferencesReady(false);
-    setLocalWallpaperMigrationSource(null);
-    localMigrationScanRef.current = false;
-    void refreshWallpaperSnapshot();
     const target = readSessionStorage(connectionReturnStorageKey);
     removeSessionStorage(connectionReturnStorageKey);
     if (!target || !target.startsWith("/")) {
@@ -683,7 +372,7 @@ export function AppShell() {
     } catch {
       go("/knowledge");
     }
-  }, [go, refreshWallpaperSnapshot, routerNavigate]);
+  }, [go, routerNavigate]);
 
   const simple=useSimpleDisplay();
   const [aiTaskMounted,setAiTaskMounted]=useState(() => api.rememberedAiTasks().length > 0);
@@ -697,43 +386,6 @@ export function AppShell() {
   }, []);
   useEffect(()=>{document.documentElement.dataset.simpleDisplay=String(simple);},[simple]);
   const currentPage = useMemo(() => pageFromPath(location.pathname), [location.pathname]);
-  const wallpaperModule = wallpaperModuleForPage(currentPage);
-  const wallpaperPreference = wallpaperPreferences[wallpaperModule];
-  const selectedWallpaperId = wallpaperIdForDate(
-    wallpaperPreference,
-    wallpaperDate,
-  );
-  const selectedWallpaperCacheVersion = wallpaperAssets.find((asset) => asset.id === selectedWallpaperId)?.cacheVersion;
-  const { url: selectedWallpaperUrl } = useResponsiveWallpaperImage(
-    selectedWallpaperId,
-    selectedWallpaperCacheVersion,
-    wallpaperAssetsRevision,
-  );
-
-  useEffect(() => {
-    const now = new Date();
-    const nextMidnight = new Date(
-      now.getFullYear(),
-      now.getMonth(),
-      now.getDate() + 1,
-    );
-    const timer = window.setTimeout(
-      () => setWallpaperDate(new Date()),
-      Math.max(1_000, nextMidnight.getTime() - now.getTime() + 100),
-    );
-    return () => window.clearTimeout(timer);
-  }, [wallpaperDate]);
-
-  const activeWallpaper = selectedWallpaperId && selectedWallpaperUrl
-    ? { assetId: selectedWallpaperId, desktopUrl: selectedWallpaperUrl, mobileUrl: selectedWallpaperUrl }
-    : null;
-  const wallpaperStyle = activeWallpaper
-    ? ({
-        "--module-wallpaper-desktop": "url(\"" + activeWallpaper.desktopUrl + "\")",
-        "--module-wallpaper-mobile": "url(\"" + activeWallpaper.mobileUrl + "\")",
-        "--module-wallpaper-overlay": String(wallpaperPreference.overlay / 100),
-      } as CSSProperties)
-    : undefined;
 
   useEffect(() => {
     document.title = `${titleForPath(location.pathname)} — 每日总结`;
@@ -758,29 +410,6 @@ export function AppShell() {
     onChangeThemeMode: changeThemeMode,
     accentTheme,
     onChangeAccentTheme: changeAccentTheme,
-    wallpaperPreferences,
-    wallpaperPreferencesReady,
-    wallpaperStorageError,
-    wallpaperReadOnly,
-    wallpaperRevision: wallpaperSnapshot.revision,
-    wallpaperStorageUsedBytes: wallpaperSnapshot.storageUsedBytes,
-    wallpaperStorageQuotaBytes: wallpaperSnapshot.storageQuotaBytes,
-    localWallpaperMigration: localWallpaperMigrationSource
-      ? { source: localWallpaperMigrationSource, serverHasUserData: serverHasUserWallpaperData(wallpaperSnapshot) }
-      : null,
-    onMigrateLocalWallpaper: migrateLocalWallpaper,
-    wallpaperAssets,
-    wallpaperPresets,
-    onRefreshWallpaperSnapshot: refreshWallpaperSnapshot,
-    onChangeWallpaperPreference: changeWallpaperPreference,
-    onApplyWallpaperAssets: applyWallpaperAssetsToTargets,
-    onAddWallpaperAsset: addWallpaperAsset,
-    onDeleteWallpaperAssets: deleteWallpaperAssetsFromLibrary,
-    onSaveWallpaperPreset: saveWallpaperPreset,
-    onRenameWallpaperPreset: renameWallpaperPresetInLibrary,
-    onDeleteWallpaperPreset: deleteWallpaperPresetFromLibrary,
-    onApplyWallpaperPreset: applyWallpaperPresetToLibrary,
-    onResetWallpaper: resetWallpaperTarget,
   };
 
   return (
@@ -810,25 +439,12 @@ export function AppShell() {
             <main
               id="main-content"
               className="app-content min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
-              data-wallpaper-module={wallpaperModule}
-              data-wallpaper-active={activeWallpaper ? "true" : "false"}
-              style={wallpaperStyle}
               tabIndex={-1}
             >
-              <WallpaperSurfaceProvider
-                value={{
-                  module: wallpaperModule,
-                  preferences: wallpaperPreferences,
-                  assets: wallpaperAssets,
-                  date: wallpaperDate,
-                  assetsRevision: wallpaperAssetsRevision,
-                }}
-              >
-                <ConnectionStatus/>
-                <Suspense fallback={<PageFallback />}>
-                  <Outlet />
-                </Suspense>
-              </WallpaperSurfaceProvider>
+              <ConnectionStatus/>
+              <Suspense fallback={<PageFallback />}>
+                <Outlet />
+              </Suspense>
             </main>
             <AiTaskLauncher running={runningAiTasks} open={aiTaskOpen} onOpen={() => { setAiTaskMounted(true); setAiTaskOpen((value) => !value); }} />
             {aiTaskMounted && <Suspense fallback={null}><AiTaskTray open={aiTaskOpen} onOpenChange={setAiTaskOpen} onRunningCountChange={setRunningAiTasks}/></Suspense>}

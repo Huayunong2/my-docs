@@ -17,6 +17,22 @@ const queryClient = new QueryClient({
   },
 });
 
+function clearLegacyWallpaperData() {
+  try {
+    indexedDB.deleteDatabase("daily-summary-wallpapers");
+  } catch {
+    // Browser storage may be unavailable in private or restricted contexts.
+  }
+  try {
+    for (let index = localStorage.length - 1; index >= 0; index -= 1) {
+      const key = localStorage.key(index);
+      if (key?.startsWith("daily-summary-wallpaper")) localStorage.removeItem(key);
+    }
+  } catch {
+    // Browser storage may be unavailable in private or restricted contexts.
+  }
+}
+
 // 清理旧版本留下的临时导入状态。当前版本不再提供跨应用导入入口，
 // 也不应继续保留可能包含正文的浏览器存储或旧路由参数。
 function clearLegacyTransientState() {
@@ -42,6 +58,7 @@ function bootstrapLocalAiAccess() {
 
 bootstrapLocalAiAccess();
 clearLegacyTransientState();
+clearLegacyWallpaperData();
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>

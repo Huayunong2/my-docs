@@ -9,7 +9,6 @@ import {useQueryClient} from "@tanstack/react-query";
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import TodayAIPanel from "./TodayAIPanel";
-import { WallpaperSurface } from "./workspace/WallpaperSurface";
 import {
   AlertTriangle,
   BookMarked,
@@ -814,7 +813,7 @@ export default function TodayPage({
               {wordCount} 字
             </span>
           </div>
-          <WallpaperSurface target="today.editor" className="today-writing-surface ui-editor-surface ui-code-editor h-[56dvh] min-h-0 w-full overflow-hidden md:h-auto md:flex-1">
+          <div className="today-writing-surface ui-editor-surface ui-code-editor h-[56dvh] min-h-0 w-full overflow-hidden md:h-auto md:flex-1">
             <CodeMirror
               value={content}
               onCreateEditor={view => { if (isMobile) view.dispatch({ selection: { anchor: view.state.doc.length } }); }}
@@ -831,7 +830,7 @@ export default function TodayPage({
                 highlightActiveLine: false,
               }}
             />
-          </WallpaperSurface>
+          </div>
         </div>;
   const previewPane = <div
           className={`${mobilePane === "preview" ? "flex" : "hidden"} today-preview-pane min-h-0 min-w-0 flex-col md:flex`}
@@ -1427,7 +1426,7 @@ function TodayMarkdownPreview({
           </Popover>
         )}
       </div>
-      <WallpaperSurface target="today.preview" ref={surface} className="today-preview-surface ui-editor-surface min-h-0 overflow-y-auto md:flex-1">
+      <div ref={surface} className="today-preview-surface ui-editor-surface min-h-0 overflow-y-auto md:flex-1">
         <ReadingSurface className="today-reading-document mx-auto">
           {content.trim() ? <MarkdownContent
             content={content}
@@ -1436,7 +1435,7 @@ function TodayMarkdownPreview({
             previewTools
           /> : children}
         </ReadingSurface>
-      </WallpaperSurface>
+      </div>
     </>
   );
 }

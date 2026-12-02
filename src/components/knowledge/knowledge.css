@@ -753,11 +753,6 @@
 }
 .kl-reading-taxonomy svg { flex: none; }
 .kl-reading-content { margin-top: 24px; overflow-wrap: anywhere; }
-.kl-reading[data-wallpaper-surface] :is(.kl-reading-header, .kl-reading-content, .kl-reading-resources) {
-  border-radius: 12px;
-  padding: 20px;
-  background: var(--ui-surface);
-}
 .kl-reading-content :is(pre, table) { max-width: 100%; }
 .kl-reading-resources { margin-top: 32px; border-top: 1px solid var(--kl-line); padding-top: 16px; }
 .kl-reading-actions { display: flex; flex-wrap: wrap; gap: 8px; padding-bottom: 12px; }
@@ -932,16 +927,7 @@
   .kl-reading-content { margin-top: 16px; }
   .kl-reading-related { scroll-margin-top: 72px; }
   .kl-reader-meta .kl-relation-shortcut { padding-inline: 5px; gap: 4px; font-size: 12px; }
-  #main-content .kl-reading[data-wallpaper-surface] {
-    background-image: none !important;
-    background-color: var(--ui-surface);
-  }
-  .kl-reading[data-wallpaper-surface] :is(.kl-reading-header, .kl-reading-content, .kl-reading-resources) {
-    padding: 0;
-    border-radius: 0;
-  }
-  .kl-reading[data-wallpaper-surface] .kl-reading-header { padding-bottom: 14px; }
-  .kl-reading-resources, .kl-reading[data-wallpaper-surface] .kl-reading-resources { padding-top: 16px; }
+  .kl-reading-resources { padding-top: 16px; }
   .kl-entry-info { margin-bottom: 12px; }
   .knowledge-hub[data-reader-tab="read"] .kl-detail-footer { display: none; }
   .kl-edit.knowledge-inspector, .kl-review { padding: 20px var(--kl-gutter) 26px; }

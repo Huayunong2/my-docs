@@ -107,7 +107,6 @@
   /* Analytics, settings and trash stay readable without hiding functions. */
   #main-content .ft-stats .ft-panel-heading .ft-caption { overflow: visible; white-space: normal; font-size: 11px; line-height: 1.5; }
   #main-content .ft-stats .ft-metric p { font-size: 11px; line-height: 1.6; }
-  #main-content :is(.st-overview-copy p, .st-category-copy p, .st-content .settings-card p, .st-content .settings-disclosure-section p) { font-size: 13px; line-height: 1.75; }
   #main-content .page-surface-knowledge-trash .knowledge-card-row { align-items: flex-start; gap: 10px; padding: 15px 12px; }
   #main-content .page-surface-knowledge-trash .knowledge-card-row :is(h2, p) { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
   #main-content .page-surface-knowledge-trash .knowledge-card-row h2 { font-size: 15px; line-height: 1.5; }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { AlertTriangle, RotateCw } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -136,6 +136,7 @@ export function ConfirmDialog({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
+  const opener = useRef<HTMLElement | null>(null);
   return (
     <Dialog.Root
       open={open}
@@ -145,7 +146,19 @@ export function ConfirmDialog({
     >
       <Dialog.Portal>
         <Dialog.Overlay className="ui-overlay fixed inset-0 z-[80] data-[state=open]:animate-fade-in" />
-        <Dialog.Content className="ui-modal-surface fixed left-1/2 top-1/2 z-[81] w-[calc(100%-1.5rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 p-5 outline-hidden data-[state=open]:animate-fade-in sm:p-6">
+        <Dialog.Content
+          className="ui-modal-surface fixed left-1/2 top-1/2 z-[81] w-[calc(100%-1.5rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 p-5 outline-hidden data-[state=open]:animate-fade-in sm:p-6"
+          onOpenAutoFocus={() => {
+            opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+          }}
+          onCloseAutoFocus={event => {
+            const trigger = opener.current;
+            if (trigger?.isConnected && trigger.getClientRects().length && !trigger.matches(":disabled")) {
+              event.preventDefault();
+              trigger.focus({ preventScroll: true });
+            }
+          }}
+        >
           <div className="flex items-start gap-3">
             {danger && (
               <span className="ui-status-danger flex h-9 w-9 shrink-0 items-center justify-center rounded-lg" aria-hidden="true">
@@ -154,7 +167,7 @@ export function ConfirmDialog({
             )}
             <div className="min-w-0 flex-1">
               <Dialog.Title className="text-[15px] font-semibold leading-6 text-[var(--ui-text)]">{title}</Dialog.Title>
-              <Dialog.Description className="mt-2 whitespace-pre-wrap text-[13px] leading-6 text-[var(--ui-text-muted)]">
+              <Dialog.Description className="mt-2 whitespace-pre-wrap [overflow-wrap:anywhere] text-[13px] leading-6 text-[var(--ui-text-muted)]">
                 {message}
               </Dialog.Description>
             </div>

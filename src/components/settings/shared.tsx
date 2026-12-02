@@ -1,5 +1,7 @@
 import { Input as BaseInput, Textarea } from "../ui/reading-surface";
-import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, TextareaHTMLAttributes } from "react";
+import { ChevronDown } from "lucide-react";
+import type { ComponentProps, InputHTMLAttributes, ReactNode } from "react";
+import { Button } from "../ui/button";
 
 export type Tone = "neutral" | "good" | "warn" | "bad";
 
@@ -11,7 +13,7 @@ export const SectionTitle = ({ children, desc }: { children: string; desc?: stri
 );
 
 export const Card = ({ children, className = "" }: { children: ReactNode; className?: string }) => (
-  <section className={`ui-panel settings-card p-4 sm:p-5 ${className}`}>
+  <section className={`settings-card ${className}`}>
     {children}
   </section>
 );
@@ -23,24 +25,34 @@ export const Input = (props: InputHTMLAttributes<HTMLInputElement>) => (
   />
 );
 
-export const TextArea = (props: TextareaHTMLAttributes<HTMLTextAreaElement>) => (
-  <Textarea
-    {...props}
-    className={`ui-textarea ${props.className || ""}`}
-  />
+export const TextArea = Textarea;
+
+export const PrimaryBtn = (props: ComponentProps<typeof Button>) => (
+  <Button {...props} variant="primary" />
 );
 
-export const PrimaryBtn = ({ children, ...props }: ButtonHTMLAttributes<HTMLButtonElement>) => (
-  <button type="button" {...props} className={`ui-button-primary h-10 w-full px-4 text-sm sm:w-auto ${props.className || ""}`}>{children}</button>
+export const SecondaryBtn = (props: ComponentProps<typeof Button>) => (
+  <Button {...props} variant="secondary" />
 );
 
-export const SecondaryBtn = ({ children, ...props }: ButtonHTMLAttributes<HTMLButtonElement>) => (
-  <button type="button" {...props} className={`ui-button-secondary h-10 w-full px-4 text-sm sm:w-auto ${props.className || ""}`}>{children}</button>
+export const DangerBtn = (props: ComponentProps<typeof Button>) => (
+  <Button {...props} variant="danger" />
 );
 
-export const DangerBtn = ({ children, ...props }: ButtonHTMLAttributes<HTMLButtonElement>) => (
-  <button type="button" {...props} className={`ui-button-danger h-10 w-full px-4 text-sm sm:w-auto ${props.className || ""}`}>{children}</button>
-);
+export function SettingsDisclosure({ title, description, children, ...props }: ComponentProps<"details"> & { title: string; description?: string }) {
+  return (
+    <details {...props} className="settings-disclosure-card">
+      <summary className="settings-disclosure-summary">
+        <span>
+          <strong>{title}</strong>
+          {description && <small>{description}</small>}
+        </span>
+        <ChevronDown size={18} aria-hidden="true" />
+      </summary>
+      <div className="settings-disclosure-body">{children}</div>
+    </details>
+  );
+}
 
 export function StatusBox({ message, tone = "neutral" }: { message: string; tone?: Tone }) {
   if (!message) return null;

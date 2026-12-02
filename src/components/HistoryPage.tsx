@@ -7,7 +7,6 @@ import {
   type MouseEvent,
 } from "react";
 import WorkspaceHeader from "./workspace/WorkspaceHeader";
-import { WallpaperSurface } from "./workspace/WallpaperSurface";
 import { Link } from "@tanstack/react-router";
 import {
   DropdownMenu,
@@ -608,9 +607,7 @@ export default function HistoryPage({
       </div>
 
       <div className="history-body flex min-h-0 flex-1 flex-col xl:flex-row">
-        <WallpaperSurface
-          as="section"
-          target="records.timeline"
+        <section
           className="history-list-pane flex min-h-0 min-w-0 flex-1 flex-col"
           aria-label="每日记录列表"
         >
@@ -716,12 +713,10 @@ export default function HistoryPage({
               </button>
             )}
           </div>
-        </WallpaperSurface>
+        </section>
 
         {selectedId && (
-          <WallpaperSurface
-            as="section"
-            target="records.detail"
+          <section
             className="history-detail-pane hidden min-h-0 min-w-0 flex-1 xl:flex"
             aria-label="记录详情"
           >
@@ -762,7 +757,7 @@ export default function HistoryPage({
                 </motion.div>
               )}
             </AnimatePresence>
-          </WallpaperSurface>
+          </section>
         )}
       </div>
 
@@ -800,9 +795,7 @@ export default function HistoryPage({
                   <Dialog.Description className="sr-only">
                     查看、编辑或将这条每日记录移入回收站。
                   </Dialog.Description>
-                  <WallpaperSurface
-                    as={motion.div}
-                    target="records.detail"
+                  <motion.div
                     className="history-detail-dialog-surface ui-modal-surface absolute overflow-y-auto"
                     initial={{ opacity: 0, y: 18 }}
                     animate={{ opacity: 1, y: 0 }}
@@ -826,7 +819,7 @@ export default function HistoryPage({
                         onDelete={(article) => void handleDelete(article)}
                       />
                     )}
-                  </WallpaperSurface>
+                  </motion.div>
                 </motion.div>
               </Dialog.Content>
             </Dialog.Portal>

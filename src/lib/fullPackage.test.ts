@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { strToU8, zipSync } from "fflate";
 import { readFullPackageManifest, validateFullPackageManifest } from "./fullPackage";
 
-describe("full wallpaper migration package preview", () => {
+describe("full data migration package preview", () => {
   it("reads only the versioned manifest from a ZIP stream", async () => {
     const manifest = {
       formatVersion: 1,
@@ -20,14 +20,21 @@ describe("full wallpaper migration package preview", () => {
     const value = await readFullPackageManifest(new Blob([zipped]));
     expect(validateFullPackageManifest(value)).toMatchObject({
       formatVersion: 1,
-      assets: [{ metadata: { name: "夜色" } }],
-      presets: [{ id: "preset-1" }],
+      summary: { articleCount: 1, reviewCount: 0, knowledgeCount: 0 },
     });
+  });
+
+  it("accepts new manifests without wallpaper fields", () => {
+    expect(() => validateFullPackageManifest({
+      formatVersion: 1,
+      dataFile: "data.json",
+      summary: { articleCount: 0, reviewCount: 0, knowledgeCount: 0, dateRange: "未标注日期" },
+    })).not.toThrow();
   });
 
   it("rejects unsupported package versions and ZIPs without a manifest", async () => {
     const zipped = zipSync({
-      "manifest.json": strToU8(JSON.stringify({ formatVersion: 2, dataFile: "data.json", summary: { articleCount: 0, reviewCount: 0, knowledgeCount: 0, dateRange: "未标注日期" }, preferences: {}, assets: [], presets: [] })),
+      "manifest.json": strToU8(JSON.stringify({ formatVersion: 2, dataFile: "data.json", summary: { articleCount: 0, reviewCount: 0, knowledgeCount: 0, dateRange: "未标注日期" } })),
     });
     const value = await readFullPackageManifest(new Blob([zipped]));
     expect(() => validateFullPackageManifest(value)).toThrow("不支持此迁移包版本");

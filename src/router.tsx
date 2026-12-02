@@ -398,31 +398,11 @@ function SettingsRoute() {
   return (
     <SettingsPage
       requestedTab={search.tab}
-      onTabChange={tab => shell.updateSearch({tab}, true)}
+      onTabChange={tab => shell.updateSearch({ tab })}
       accentTheme={shell.accentTheme}
       onChangeAccentTheme={shell.onChangeAccentTheme}
       themeMode={shell.themeMode}
       onChangeThemeMode={shell.onChangeThemeMode}
-      wallpaperPreferences={shell.wallpaperPreferences}
-      wallpaperPreferencesReady={shell.wallpaperPreferencesReady}
-      wallpaperStorageError={shell.wallpaperStorageError}
-      wallpaperReadOnly={shell.wallpaperReadOnly}
-      wallpaperStorageUsedBytes={shell.wallpaperStorageUsedBytes}
-      wallpaperStorageQuotaBytes={shell.wallpaperStorageQuotaBytes}
-      localWallpaperMigration={shell.localWallpaperMigration}
-      onMigrateLocalWallpaper={shell.onMigrateLocalWallpaper}
-      onRefreshWallpaperSnapshot={shell.onRefreshWallpaperSnapshot}
-      wallpaperAssets={shell.wallpaperAssets}
-      wallpaperPresets={shell.wallpaperPresets}
-      onChangeWallpaperPreference={shell.onChangeWallpaperPreference}
-      onApplyWallpaperAssets={shell.onApplyWallpaperAssets}
-      onAddWallpaperAsset={shell.onAddWallpaperAsset}
-      onDeleteWallpaperAssets={shell.onDeleteWallpaperAssets}
-      onSaveWallpaperPreset={shell.onSaveWallpaperPreset}
-      onRenameWallpaperPreset={shell.onRenameWallpaperPreset}
-      onDeleteWallpaperPreset={shell.onDeleteWallpaperPreset}
-      onApplyWallpaperPreset={shell.onApplyWallpaperPreset}
-      onResetWallpaper={shell.onResetWallpaper}
       onConnectionSaved={shell.returnFromConnectionSettings}
     />
   );

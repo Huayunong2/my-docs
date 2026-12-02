@@ -10,11 +10,6 @@ assert(["127.0.0.1", "localhost", "[::1]"].includes(new URL(origin).hostname));
 const out =
   process.env.KNOWLEDGE_UI_OUTPUT || "/tmp/daily-summary-knowledge-audit";
 await fs.mkdir(out, { recursive: true });
-const wallpaperPreferences = Object.fromEntries(
-  ["today", "records", "search", "knowledge", "review", "stats", "reviews", "settings"].map((module) => [
-    module, { wallpaperIds: [], overlay: 80, cycleDaily: false, surfaces: {} },
-  ]),
-);
 const examples = [
   [
     "理解所有权：让资源生命周期变得清晰",
@@ -122,13 +117,6 @@ await context.route("**/*", async (route) => {
         contentType: "application/json",
         body: JSON.stringify(data),
       });
-    if (path === "/wallpapers") {
-      return send({ revision: 0, preferences: wallpaperPreferences, assets: [], presets: [], storageUsedBytes: 0, storageQuotaBytes: 268435456, hasUserData: false });
-    }
-    if (path === "/ai/tasks" || path.endsWith("/sources")) return send([]);
-    if (path === "/ai/config") return send({ configured: false, api_key_configured: false });
-    if (path === "/ai/routing") return send({ profiles: [], routes: {}, fallback_profile: "" });
-    if (path === "/knowledge-cards/trash") return send(deletedCards);
     if (path === "/knowledge-cards/labels") {
       const ids = url.searchParams.getAll("id");
       return send(cards.filter((card) => !ids.length || ids.includes(card.id)).map(({ id, title }) => ({ id, title })));

@@ -22,7 +22,6 @@ import { knowledgeDate } from "../../lib/knowledgePresentation";
 import { copyText } from "../../lib/clipboard";
 import { toast } from "sonner";
 import MarkdownContent from "../MarkdownContent";
-import { WallpaperSurface } from "../workspace/WallpaperSurface";
 
 interface Props {
   card: KnowledgeCard;
@@ -78,7 +77,7 @@ export default function KnowledgeReader(p: Props) {
       )}
   </>;
   return (
-    <WallpaperSurface as="article" target="knowledge.reader" className="kl-reading" aria-labelledby="knowledge-reading-title">
+    <article className="kl-reading" aria-labelledby="knowledge-reading-title">
       <header className="kl-reading-header">
         <div className="kl-reader-meta">
           <span className="kl-type">
@@ -179,6 +178,6 @@ export default function KnowledgeReader(p: Props) {
           </div>
         </details>
       </div>
-    </WallpaperSurface>
+    </article>
   );
 }

@@ -4,14 +4,13 @@ import {
   BookOpen,
   CalendarDays,
   FileText,
-  GitBranch,
   Plus,
   RefreshCw,
-  Save,
   Trash2,
   type LucideIcon,
 } from "lucide-react";
 import * as api from "../../lib/api";
+import { IconButton } from "../ui/button";
 import { useConfirmDialog } from "../ui/Feedback";
 import { Input, PrimaryBtn, SecondaryBtn, SectionTitle, StatusBox, type Tone } from "./shared";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
@@ -38,13 +37,12 @@ type RoutingDraft = {
 const TASKS: Array<{
   id: api.AiTaskId;
   label: string;
-  description: string;
   icon: LucideIcon;
 }> = [
-  { id: "daily_summary", label: "每日总结", description: "整理当天记录，生成可复习的简短总结", icon: CalendarDays },
-  { id: "knowledge_extract", label: "知识条目提取", description: "从文档、记录或周期回顾中提炼知识条目候选", icon: BookOpen },
-  { id: "weekly_review", label: "周复盘", description: "归纳一周的主题、事实与可复用沉淀", icon: BarChart3 },
-  { id: "monthly_review", label: "月复盘", description: "梳理跨周脉络，提炼长期复习材料", icon: FileText },
+  { id: "daily_summary", label: "每日总结", icon: CalendarDays },
+  { id: "knowledge_extract", label: "知识条目提取", icon: BookOpen },
+  { id: "weekly_review", label: "周回顾", icon: BarChart3 },
+  { id: "monthly_review", label: "月回顾", icon: FileText },
 ];
 
 const MAX_PROFILES = 8;
@@ -282,7 +280,7 @@ export default function AIRoutingPanel({
   };
 
   const saveRouting = async () => {
-    if (!routing) return;
+    if (!routing || saving) return;
     const validationError = validateDraft(routing);
     if (validationError) {
       setMessage(validationError);
@@ -308,21 +306,8 @@ export default function AIRoutingPanel({
   };
 
   return (
-    <section className="settings-disclosure-section">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div className="flex min-w-0 items-start gap-3">
-          <span className="ui-status-accent mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg">
-            <GitBranch size={16} />
-          </span>
-          <SectionTitle desc="按任务选择模型。没有单独指定的任务会跟随全局默认模型，共用 AI 页的 API 地址和 API Key。">任务路由</SectionTitle>
-        </div>
-        {routing && (
-          <span className={`inline-flex w-fit items-center rounded-full px-2.5 py-1 text-[11px] font-semibold ${isDirty ? "ui-status-warning" : "ui-status-muted"}`}>
-            {isDirty ? "有未保存的更改" : `${routing.profiles.length} 个模型档案`}
-          </span>
-        )}
-      </div>
-
+    <section className="settings-routing">
+      <SectionTitle desc="各任务共用模型服务的 API 地址与 Key。">任务路由</SectionTitle>
       {loading ? (
         <div className="grid gap-3">
           <div className="ui-skeleton h-20 rounded-xl" />
@@ -337,89 +322,55 @@ export default function AIRoutingPanel({
         </div>
       ) : routing ? (
         <>
-          <div className="ui-panel-muted p-3.5">
-            <div className="flex items-start gap-2">
-              <GitBranch size={15} className="mt-0.5 shrink-0 text-[var(--ui-accent-text)]" />
-              <div className="min-w-0">
-                <p className="text-xs font-semibold text-[var(--ui-text)]">每项任务都有明确的生效模型</p>
-                <p className="mt-1 text-xs leading-5 text-[var(--ui-text-subtle)]">
-                  任务可以使用不同模型；选择“跟随默认”时，实际使用全局默认模型档案。
-                </p>
-              </div>
+          <div className="settings-routing-list">
+            <div className="settings-route-row">
+              <label htmlFor="ai-fallback-profile">默认使用的档案</label>
+              <SelectField
+                id="ai-fallback-profile"
+                ariaLabel="全局默认模型档案"
+                value={routing.fallbackProfile}
+                onChange={value => {
+                  setRouting(current => current && { ...current, fallbackProfile: value });
+                  setMessage("");
+                  setTone("neutral");
+                }}
+                disabled={saving}
+                options={routing.profiles.map(profile => ({ value: profile.id, label: `${profile.name || "未命名档案"} · ${profile.model}` }))}
+              />
             </div>
-            <div className="mt-3 grid gap-2">
-              {TASKS.map((task) => {
-                const Icon = task.icon;
-                const routeProfile = routing.profiles.find((profile) => profile.id === routing.routes[task.id]);
-                const fallbackProfile = routing.profiles.find((profile) => profile.id === routing.fallbackProfile);
-                const selected = routeProfile?.id || FALLBACK_ROUTE;
-                const effectiveProfile = routeProfile || fallbackProfile;
-                return (
-                  <div key={task.id} className="grid gap-3 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface)] p-3 sm:grid-cols-[minmax(0,1fr)_minmax(240px,34%)] sm:items-start">
-                    <div className="flex min-w-0 items-start gap-2.5">
-                      <span className="ui-status-muted mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg">
-                        <Icon size={14} />
-                      </span>
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-[var(--ui-text)]">{task.label}</p>
-                        <p className="mt-0.5 text-[11px] leading-4 text-[var(--ui-text-subtle)]">{task.description}</p>
-                      </div>
-                    </div>
-                    <div className="min-w-0">
-                      <span className="mb-1.5 block text-[11px] font-medium text-[var(--ui-text-subtle)]">使用模型档案</span>
-                      <SelectField
-                        id={`ai-route-${task.id}`}
-                        ariaLabel={`${task.label}使用的模型档案`}
-                        value={selected}
-                        onChange={(value) => updateRoute(task.id, value)}
-                        disabled={saving}
-                        options={[
-                          { value: FALLBACK_ROUTE, label: `跟随默认 · ${fallbackProfile?.name || "未配置"}` },
-                          ...routing.profiles.map((profile) => ({ value: profile.id, label: `${profile.name || "未命名档案"} · ${profile.model}` })),
-                        ]}
-                      />
-                      <p className="mt-1.5 break-words text-[11px] leading-4 text-[var(--ui-text-subtle)]">
-                        实际模型：{effectiveProfile?.model || "未配置"}{routeProfile ? " · 任务专用" : " · 跟随默认"}
-                      </p>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-            <div className="mt-3 grid gap-2 border-t border-[var(--ui-border)] pt-3 sm:grid-cols-[minmax(0,1fr)_minmax(240px,34%)] sm:items-start">
-              <div>
-                <p className="text-xs font-semibold text-[var(--ui-text)]">全局默认模型</p>
-                <p className="mt-0.5 text-[11px] leading-4 text-[var(--ui-text-subtle)]">用于选择“跟随默认”的任务，以及后续新增的 AI 功能。</p>
-              </div>
-              <div className="min-w-0">
-                <span className="mb-1.5 block text-[11px] font-medium text-[var(--ui-text-subtle)]">默认使用</span>
-                <SelectField
-                  id="ai-fallback-profile"
-                  ariaLabel="全局默认模型档案"
-                  value={routing.fallbackProfile}
-                  onChange={(value) => {
-                    setRouting((current) => current && { ...current, fallbackProfile: value });
-                    setMessage("");
-                    setTone("neutral");
-                  }}
-                  disabled={saving}
-                  options={routing.profiles.map((profile) => ({ value: profile.id, label: `${profile.name || "未命名档案"} · ${profile.model}` }))}
-                />
-              </div>
-            </div>
+            {TASKS.map(({ id, label, icon: Icon }) => {
+              const profile = routing.profiles.find(item => item.id === routing.routes[id]);
+              const fallback = routing.profiles.find(item => item.id === routing.fallbackProfile);
+              return (
+                <div key={id} className="settings-route-row">
+                  <label htmlFor={`ai-route-${id}`}><Icon size={16} aria-hidden="true" />{label}</label>
+                  <SelectField
+                    id={`ai-route-${id}`}
+                    ariaLabel={`${label}使用的模型档案`}
+                    value={profile?.id || FALLBACK_ROUTE}
+                    onChange={value => updateRoute(id, value)}
+                    disabled={saving}
+                    options={[
+                      { value: FALLBACK_ROUTE, label: `跟随默认 · ${fallback?.model || "未配置"}` },
+                      ...routing.profiles.map(item => ({ value: item.id, label: `${item.name || "未命名档案"} · ${item.model}` })),
+                    ]}
+                  />
+                </div>
+              );
+            })}
           </div>
 
           <div className="mt-5">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
               <div>
                 <h4 className="text-sm font-semibold text-[var(--ui-text)]">模型档案</h4>
-                <p className="mt-1 text-xs leading-5 text-[var(--ui-text-subtle)]">模型档案保存模型 ID 和生成策略，API 地址与 Key 统一从 AI 页读取。</p>
+                <p className="mt-1 text-xs leading-5 text-[var(--ui-text-subtle)]">为各模型设置生成参数和费用。</p>
               </div>
               <SecondaryBtn onClick={addProfile} disabled={saving || routing.profiles.length >= MAX_PROFILES} className="sm:w-auto">
                 <Plus size={15} /> 添加档案
               </SecondaryBtn>
             </div>
-            <div className="mt-3 grid gap-3 md:grid-cols-2">
+            <div className="settings-profile-grid">
               {routing.profiles.map((profile) => (
                 <ProfileCard
                   key={profile.id}
@@ -433,21 +384,16 @@ export default function AIRoutingPanel({
             </div>
           </div>
 
-          <StatusBox message={message} tone={tone} />
-          <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-end">
-            {isDirty && <span className="text-xs text-[var(--ui-text-muted)] sm:mr-auto">修改尚未保存</span>}
-            <SecondaryBtn onClick={() => void reloadRouting()} disabled={saving || loading}>
-              <RefreshCw size={15} /> 重新加载
-            </SecondaryBtn>
-            {isDirty ? (
-              <PrimaryBtn onClick={saveRouting} disabled={saving}>
-                <Save size={15} /> {saving ? "保存中..." : "保存路由设置"}
-              </PrimaryBtn>
-            ) : (
-              <SecondaryBtn disabled>
-                <Save size={15} /> 已保存
+          <div className="settings-form mt-5">
+            <StatusBox message={message} tone={tone} />
+            <div className="settings-form-actions">
+              <SecondaryBtn onClick={() => void reloadRouting()} disabled={saving}>
+                {isDirty ? "放弃修改" : "重新读取"}
               </SecondaryBtn>
-            )}
+              <PrimaryBtn onClick={() => void saveRouting()} loading={saving} disabled={!isDirty}>
+                {saving ? "保存中…" : "保存路由设置"}
+              </PrimaryBtn>
+            </div>
           </div>
         </>
       ) : null}
@@ -470,29 +416,18 @@ function ProfileCard({
   onRemove: (id: string) => void | Promise<void>;
 }) {
   return (
-    <article className="min-w-0 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface-soft)] p-3.5 transition-colors hover:border-[var(--ui-border-strong)]">
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 items-start gap-2.5">
-          <span className="ui-status-accent flex h-8 w-8 shrink-0 items-center justify-center rounded-lg">
-            <span className="text-xs font-bold">{profile.name.trim().slice(0, 1) || "模"}</span>
-          </span>
-          <div className="min-w-0">
-            <p className="truncate text-xs font-semibold text-[var(--ui-text)]">{profile.name.trim() || "未命名档案"}</p>
-            <p className="mt-0.5 break-all text-[11px] leading-4 text-[var(--ui-text-subtle)]">档案 ID · {profile.id}</p>
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={() => void onRemove(profile.id)}
-          disabled={!canRemove || disabled}
-          aria-label={`删除模型档案 ${profile.name || profile.id}`}
-          title={disabled ? "保存中…" : canRemove ? "删除模型档案" : "至少保留一个模型档案"}
-          className="ui-icon-button ui-icon-button-danger"
-        >
-          <Trash2 size={15} />
-        </button>
+    <article className="settings-profile">
+      <div className="settings-section-header">
+        <h5>{profile.name.trim() || "新档案"}</h5>
+        {canRemove && (
+          <IconButton
+            variant="ghost"
+            onClick={() => void onRemove(profile.id)}
+            disabled={disabled}
+            label={`删除模型档案 ${profile.name || "新档案"}`}
+          ><Trash2 size={16} aria-hidden="true" /></IconButton>
+        )}
       </div>
-
       <div className="mt-3 grid gap-3">
         <ProfileField label="档案名称" hint="用于路由选择">
           <Input
@@ -516,75 +451,78 @@ function ProfileCard({
             className="h-10 font-mono text-xs sm:text-sm"
           />
         </ProfileField>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <ProfileField label="温度" hint="0–2">
-            <Input
-              type="number"
-              inputMode="decimal"
-              min={0}
-              max={2}
-              step={0.1}
-              value={profile.temperature}
-              onChange={(event) => onChange(profile.id, "temperature", event.target.value)}
-              disabled={disabled}
-              className="h-10 text-sm"
-            />
-          </ProfileField>
-          <ProfileField label="输出上限" hint="0 = 不限">
-            <Input
-              type="number"
-              inputMode="numeric"
-              min={0}
-              max={1_000_000}
-              step={1}
-              value={profile.maxTokens}
-              onChange={(event) => onChange(profile.id, "maxTokens", event.target.value)}
-              disabled={disabled}
-              className="h-10 text-sm"
-            />
-          </ProfileField>
-          <ProfileField label="请求超时" hint="秒">
-            <Input
-              type="number"
-              inputMode="numeric"
-              min={1}
-              max={600}
-              step={1}
-              value={profile.timeoutSecs}
-              onChange={(event) => onChange(profile.id, "timeoutSecs", event.target.value)}
-              disabled={disabled}
-              className="h-10 text-sm"
-            />
-          </ProfileField>
-          <ProfileField label="失败重试" hint="次">
-            <Input
-              type="number"
-              inputMode="numeric"
-              min={0}
-              max={10}
-              step={1}
-              value={profile.retries}
-              onChange={(event) => onChange(profile.id, "retries", event.target.value)}
-              disabled={disabled}
-              className="h-10 text-sm"
-            />
-          </ProfileField>
-          <ProfileField label="输入单价" hint="元 / 百万 token；留空不估算"><Input type="number" min={0} step="any" value={profile.inputPrice} onChange={e=>onChange(profile.id,"inputPrice",e.target.value)} disabled={disabled}/></ProfileField>
-          <ProfileField label="输出单价" hint="元 / 百万 token；留空不估算"><Input type="number" min={0} step="any" value={profile.outputPrice} onChange={e=>onChange(profile.id,"outputPrice",e.target.value)} disabled={disabled}/></ProfileField>
-          <ProfileField label="最小请求间隔" hint="毫秒" className="sm:col-span-2">
-            <Input
-              type="number"
-              inputMode="numeric"
-              min={0}
-              max={60_000}
-              step={100}
-              value={profile.minIntervalMs}
-              onChange={(event) => onChange(profile.id, "minIntervalMs", event.target.value)}
-              disabled={disabled}
-              className="h-10 text-sm"
-            />
-          </ProfileField>
-        </div>
+        <details className="settings-profile-parameters">
+          <summary>生成参数和费用</summary>
+          <div className="settings-field-grid">
+            <ProfileField label="温度" hint="0–2">
+              <Input
+                type="number"
+                inputMode="decimal"
+                min={0}
+                max={2}
+                step={0.1}
+                value={profile.temperature}
+                onChange={(event) => onChange(profile.id, "temperature", event.target.value)}
+                disabled={disabled}
+                className="h-10 text-sm"
+              />
+            </ProfileField>
+            <ProfileField label="输出上限" hint="0 = 不限">
+              <Input
+                type="number"
+                inputMode="numeric"
+                min={0}
+                max={1_000_000}
+                step={1}
+                value={profile.maxTokens}
+                onChange={(event) => onChange(profile.id, "maxTokens", event.target.value)}
+                disabled={disabled}
+                className="h-10 text-sm"
+              />
+            </ProfileField>
+            <ProfileField label="请求超时" hint="秒">
+              <Input
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={600}
+                step={1}
+                value={profile.timeoutSecs}
+                onChange={(event) => onChange(profile.id, "timeoutSecs", event.target.value)}
+                disabled={disabled}
+                className="h-10 text-sm"
+              />
+            </ProfileField>
+            <ProfileField label="失败重试" hint="次">
+              <Input
+                type="number"
+                inputMode="numeric"
+                min={0}
+                max={10}
+                step={1}
+                value={profile.retries}
+                onChange={(event) => onChange(profile.id, "retries", event.target.value)}
+                disabled={disabled}
+                className="h-10 text-sm"
+              />
+            </ProfileField>
+            <ProfileField label="输入单价" hint="元 / 百万 token；留空不估算"><Input type="number" min={0} step="any" value={profile.inputPrice} onChange={e=>onChange(profile.id,"inputPrice",e.target.value)} disabled={disabled}/></ProfileField>
+            <ProfileField label="输出单价" hint="元 / 百万 token；留空不估算"><Input type="number" min={0} step="any" value={profile.outputPrice} onChange={e=>onChange(profile.id,"outputPrice",e.target.value)} disabled={disabled}/></ProfileField>
+            <ProfileField label="最小请求间隔" hint="毫秒" className="settings-field-wide">
+              <Input
+                type="number"
+                inputMode="numeric"
+                min={0}
+                max={60_000}
+                step={100}
+                value={profile.minIntervalMs}
+                onChange={(event) => onChange(profile.id, "minIntervalMs", event.target.value)}
+                disabled={disabled}
+                className="h-10 text-sm"
+              />
+            </ProfileField>
+          </div>
+        </details>
       </div>
     </article>
   );

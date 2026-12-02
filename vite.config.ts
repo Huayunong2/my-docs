@@ -7,6 +7,13 @@ import { rechartsCompatEsm } from "./scripts/recharts-compat";
 export default defineConfig({
   plugins: [rechartsCompatEsm(), react(), tailwindcss()],
 
+  // Keep code that every page needs together; route and editor chunks stay lazy.
+  build: {
+    rolldownOptions: {
+      output: { codeSplitting: { groups: [{ name: "initial", tags: ["$initial"] }] } },
+    },
+  },
+
   // Prevent vite from obscuring Rust errors
   clearScreen: false,
 

@@ -1,24 +1,12 @@
 import { Checkbox } from "../ui/checkbox";
 import { type ReactNode, useEffect, useState } from "react";
-import {
-  AlertTriangle,
-  Bot,
-  CheckCircle2,
-  Clock,
-  Cpu,
-  ChevronDown,
-  Eye,
-  EyeOff,
-  Gauge,
-  RefreshCw,
-  RotateCcw,
-  Save,
-  Sparkles,
-} from "lucide-react";
+import { CheckCircle2, CircleAlert, Eye, EyeOff } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
+import { IconButton } from "../ui/button";
 import * as api from "../../lib/api";
 import { useConfirmDialog } from "../ui/Feedback";
 import AIRoutingPanel from "./AIRoutingPanel";
-import { Card, Input, PrimaryBtn, SecondaryBtn, SectionTitle, StatusBox, type Tone, TextArea } from "./shared";
+import { Card, Input, PrimaryBtn, SecondaryBtn, SectionTitle, SettingsDisclosure, StatusBox, type Tone, TextArea } from "./shared";
 
 type AIForm = {
   baseUrl: string;
@@ -40,14 +28,11 @@ function formFromConfig(config: api.AiConfig): AIForm {
 }
 
 export default function AIPanel({ onDirtyChange }: { onDirtyChange?: (dirty: boolean) => void }) {
+  const queryClient = useQueryClient();
   const [testContent, setTestContent] = useState("");
   const [testResult, setTestResult] = useState("");
   const [tone, setTone] = useState<Tone>("neutral");
   const [loading, setLoading] = useState(false);
-  const [healthLoading, setHealthLoading] = useState(false);
-  const [health, setHealth] = useState<Awaited<ReturnType<typeof api.healthCheck>> | null>(null);
-  const [healthError, setHealthError] = useState("");
-
   const [config, setConfig] = useState<api.AiConfig | null>(null);
   const [form, setForm] = useState<AIForm>(DEFAULT_FORM);
   const [apiKey, setApiKey] = useState("");
@@ -59,22 +44,9 @@ export default function AIPanel({ onDirtyChange }: { onDirtyChange?: (dirty: boo
   const [configTone, setConfigTone] = useState<Tone>("neutral");
   const [configSaving, setConfigSaving] = useState(false);
   const [validationError, setValidationError] = useState("");
-  const [routingOpen, setRoutingOpen] = useState(false);
   const [routingMounted, setRoutingMounted] = useState(false);
   const [routingDirty, setRoutingDirty] = useState(false);
   const { confirm, dialog } = useConfirmDialog();
-
-  const loadHealth = async () => {
-    setHealthLoading(true);
-    try {
-      setHealth(await api.healthCheck());
-      setHealthError("");
-    } catch (e) {
-      setHealthError(api.getErrorMessage(e));
-    } finally {
-      setHealthLoading(false);
-    }
-  };
 
   const loadConfig = async () => {
     setConfigLoading(true);
@@ -95,7 +67,6 @@ export default function AIPanel({ onDirtyChange }: { onDirtyChange?: (dirty: boo
   };
 
   useEffect(() => {
-    void loadHealth();
     void loadConfig();
   }, []);
 
@@ -131,14 +102,14 @@ export default function AIPanel({ onDirtyChange }: { onDirtyChange?: (dirty: boo
   };
 
   const saveConfig = async () => {
-    if (!config) return;
+    if (!config || configSaving) return;
     setConfigMessage("");
     setConfigTone("neutral");
     setValidationError("");
     const baseUrl = form.baseUrl.trim().replace(/\/+$/, "");
     const model = form.model.trim();
     if (!/^https?:\/\/\S+$/i.test(baseUrl)) {
-      setValidationError("API 地址必须是 http:// 或 https:// 开头的兼容接口地址。示例：https://api.openai.com/v1");
+      setValidationError("请输入以 http:// 或 https:// 开头的兼容 API 地址。");
       return;
     }
     if (!model) {
@@ -169,6 +140,13 @@ export default function AIPanel({ onDirtyChange }: { onDirtyChange?: (dirty: boo
       payload.api_key = apiKey.trim();
     }
 
+    if (clearApiKey && !await confirm({
+      title: "清除已保存的 API Key？",
+      message: "清除后，AI 请求将暂停，直到保存新的 Key。",
+      confirmText: "清除并保存",
+      danger: true,
+    })) return;
+
     setConfigSaving(true);
     try {
       const next = await api.updateAiConfig(payload);
@@ -176,9 +154,9 @@ export default function AIPanel({ onDirtyChange }: { onDirtyChange?: (dirty: boo
       setForm(formFromConfig(next));
       setApiKey("");
       setClearApiKey(false);
-      setConfigMessage("AI 配置已保存，下一次 AI 请求会立即使用新设置。服务端无需重启。");
+      setConfigMessage("已保存，下次 AI 请求时生效。");
       setConfigTone("good");
-      await loadHealth();
+      void queryClient.invalidateQueries({ queryKey: ["runtimeHealth"] });
     } catch (e) {
       setConfigMessage(api.getErrorMessage(e));
       setConfigTone("bad");
@@ -188,7 +166,7 @@ export default function AIPanel({ onDirtyChange }: { onDirtyChange?: (dirty: boo
   };
 
   const test = async () => {
-    if (!testContent.trim() || overallDirty) return;
+    if (loading || !testContent.trim() || overallDirty) return;
     setLoading(true);
     setTestResult("");
     setTone("neutral");
@@ -203,24 +181,21 @@ export default function AIPanel({ onDirtyChange }: { onDirtyChange?: (dirty: boo
     setLoading(false);
   };
 
-  const maxTokens = health?.ai_config?.max_tokens;
-  const maxTokenLabel = !maxTokens || maxTokens === "0" || maxTokens === "unlimited" ? "不主动限制" : `${maxTokens} tokens`;
   const keySourceLabel = config?.api_key_source === "settings"
     ? "设置页"
     : config?.api_key_source === "environment"
       ? "环境变量"
       : "未配置";
-  const configStatus = config?.api_key_configured ? "已配置" : "未配置";
 
   return (
-    <div className="grid w-full max-w-4xl gap-4">
+    <div className="settings-panel-stack">
       <Card>
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <SectionTitle desc="配置模型服务；需要按任务分流时再展开高级路由。">模型服务连接</SectionTitle>
+        <div className="settings-section-header">
+          <SectionTitle>模型服务</SectionTitle>
           {config && (
-            <span className={`inline-flex w-fit items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ${config.api_key_configured ? "ui-status-success" : "ui-status-warning"}`}>
-              {config.api_key_configured ? <CheckCircle2 size={12} /> : <AlertTriangle size={12} />}
-              {configStatus}
+            <span className={`settings-state ${config.api_key_configured ? "ui-status-success" : "ui-status-warning"}`}>
+              {config.api_key_configured ? <CheckCircle2 size={14} /> : <CircleAlert size={14} />}
+              {config.api_key_configured ? "已配置 Key" : "缺少 Key"}
             </span>
           )}
         </div>
@@ -231,7 +206,7 @@ export default function AIPanel({ onDirtyChange }: { onDirtyChange?: (dirty: boo
             <div className="ui-skeleton h-20 rounded-xl" />
             <div className="ui-skeleton h-20 rounded-xl" />
           </div>
-        ) : configError ? (
+        ) : configError || !config ? (
           <div className="grid gap-3">
             <StatusBox
               tone="bad"
@@ -240,17 +215,17 @@ export default function AIPanel({ onDirtyChange }: { onDirtyChange?: (dirty: boo
                 : `加载 AI 配置失败：${configError}`}
             />
             <SecondaryBtn onClick={() => void reloadConfig()} className="sm:w-auto">
-              <RotateCcw size={15} /> 重试
+              重试
             </SecondaryBtn>
           </div>
         ) : (
-          <>
-            <div className="grid gap-3 sm:grid-cols-2">
+          <form noValidate className="settings-form" onSubmit={event => { event.preventDefault(); void saveConfig(); }}>
+            <div className="settings-field-grid">
               <ConfigField
                 id="ai-base-url"
                 label="API 地址"
-                description="服务商提供的兼容接口根地址。"
-                className="sm:col-span-2"
+                description="服务商提供的兼容 API 根地址。"
+                className="settings-field-wide"
               >
                 <Input
                   id="ai-base-url"
@@ -268,7 +243,7 @@ export default function AIPanel({ onDirtyChange }: { onDirtyChange?: (dirty: boo
               <ConfigField
                 id="ai-model"
                 label="默认模型 ID"
-                description="已设置高级路由的任务会使用对应模型档案。"
+                description="保存高级路由后，任务将按模型档案运行。"
               >
                 <Input
                   id="ai-model"
@@ -283,8 +258,8 @@ export default function AIPanel({ onDirtyChange }: { onDirtyChange?: (dirty: boo
                   className="h-11 font-mono text-xs sm:text-sm"
                 />
               </ConfigField>
-              <ConfigField id="ai-api-key" label="服务商 API Key" description={`当前来源：${keySourceLabel}。留空表示保持现有 Key 不变。`} className="sm:max-w-2xl">
-                <div className="relative">
+              <ConfigField id="ai-api-key" label="服务商 API Key" description={`来源：${keySourceLabel}。留空以保留已有 Key。`}>
+                <div className="settings-secret-field">
                   <Input
                     id="ai-api-key"
                     type={showApiKey ? "text" : "password"}
@@ -294,23 +269,22 @@ export default function AIPanel({ onDirtyChange }: { onDirtyChange?: (dirty: boo
                       if (event.target.value.trim()) setClearApiKey(false);
                       setConfigMessage("");
                     }}
-                    placeholder={config?.api_key_configured ? "已配置，留空保持不变" : "粘贴 API Key"}
+                    placeholder={config.api_key_configured ? "输入新 Key 以替换" : "粘贴 API Key"}
                     aria-describedby="ai-api-key-description"
                     autoCapitalize="none"
                     autoCorrect="off"
                     spellCheck={false}
-                    className="h-11 pr-11 font-mono text-sm"
+                    autoComplete="off"
                     disabled={clearApiKey || configSaving}
                   />
-                  <button
-                    type="button"
-                    onClick={() => setShowApiKey((visible) => !visible)}
-                    aria-label={showApiKey ? "隐藏 API Key" : "显示 API Key"}
-                    className="ui-icon-button absolute right-1 top-1 h-9 w-9"
+                  <IconButton
+                    variant="ghost"
+                    onClick={() => setShowApiKey(visible => !visible)}
+                    label={showApiKey ? "隐藏 API Key" : "显示 API Key"}
                     disabled={clearApiKey || configSaving}
                   >
-                    {showApiKey ? <EyeOff size={16} /> : <Eye size={16} />}
-                  </button>
+                    {showApiKey ? <EyeOff size={17} /> : <Eye size={17} />}
+                  </IconButton>
                 </div>
                 {config?.api_key_configured && config.api_key_source === "settings" && (
                   <label className="mt-2 flex min-h-10 items-center gap-2 text-xs text-[var(--ui-text-muted)]">
@@ -327,11 +301,6 @@ export default function AIPanel({ onDirtyChange }: { onDirtyChange?: (dirty: boo
                     清除当前 API Key
                   </label>
                 )}
-                {config?.api_key_configured && config.api_key_source === "environment" && (
-                  <p className="mt-2 text-xs leading-5 text-[var(--ui-text-subtle)]">
-                    当前 Key 来自服务端环境变量；如需停用或更换，请修改服务端配置，或在此处填写新的 Key 覆盖它。
-                  </p>
-                )}
               </ConfigField>
             </div>
 
@@ -339,105 +308,69 @@ export default function AIPanel({ onDirtyChange }: { onDirtyChange?: (dirty: boo
               tone={validationError ? "bad" : configTone}
               message={validationError || configMessage}
             />
-            <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:justify-end">
-              {configDirty && <span className="text-xs text-[var(--ui-text-muted)] sm:mr-auto" role="status">有未保存的更改</span>}
+            <div className="settings-form-actions">
               <SecondaryBtn onClick={() => void reloadConfig()} disabled={configSaving}>
-                <RefreshCw size={15} /> 重新加载
+                {configDirty ? "放弃修改" : "重新读取"}
               </SecondaryBtn>
-              <PrimaryBtn onClick={saveConfig} disabled={configSaving}>
-                <Save size={15} /> {configSaving ? "保存中..." : "保存 AI 配置"}
+              <PrimaryBtn type="submit" loading={configSaving} disabled={!configDirty}>
+                {configSaving ? "保存中…" : "保存 AI 配置"}
               </PrimaryBtn>
             </div>
-          </>
+          </form>
         )}
       </Card>
 
-      <details
-        className="settings-disclosure-card group"
-        open={routingOpen}
-        onToggle={(event) => {
-          const open = event.currentTarget.open;
-          setRoutingOpen(open);
-          if (open) setRoutingMounted(true);
-        }}
+      <SettingsDisclosure
+        title="高级路由与模型档案"
+        description="为每日总结、知识提取和周期回顾指定模型。"
+        onToggle={event => { if (event.currentTarget.open) setRoutingMounted(true); }}
       >
-        <summary className="settings-disclosure-summary flex cursor-pointer list-none items-center justify-between gap-3 outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--ui-focus)]/40">
-          <span className="min-w-0">
-            <span className="block text-sm font-semibold text-[var(--ui-text)]">高级路由与模型档案</span>
-            <span className="mt-1 block text-xs leading-5 text-[var(--ui-text-muted)]">仅在需要为每日总结、知识条目提取或周期回顾使用不同模型时展开；否则无需设置。</span>
-          </span>
-          <ChevronDown size={17} className={`shrink-0 text-[var(--ui-text-subtle)] transition-transform ${routingOpen ? "rotate-180" : ""}`} aria-hidden="true" />
-        </summary>
-        {routingMounted && (
-          <div className="settings-disclosure-body">
-            <AIRoutingPanel
-              onSaved={() => void loadHealth()}
-              onDirtyChange={setRoutingDirty}
-            />
-          </div>
-        )}
-      </details>
+        {routingMounted && <AIRoutingPanel
+          onSaved={() => void queryClient.invalidateQueries({ queryKey: ["runtimeHealth"] })}
+          onDirtyChange={setRoutingDirty}
+        />}
+      </SettingsDisclosure>
 
       <Card>
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <SectionTitle desc="任务路由可能会使用单独配置的模型档案。">默认配置状态</SectionTitle>
-          <SecondaryBtn onClick={() => void loadHealth()} disabled={healthLoading || configSaving} aria-busy={healthLoading || configSaving} className="shrink-0 px-3 sm:w-auto">
-            <RefreshCw size={14} className={healthLoading ? "animate-spin" : ""} /> {healthLoading ? "刷新中…" : "刷新状态"}
-          </SecondaryBtn>
-        </div>
-        {healthError ? (
-          <StatusBox
-            tone="bad"
-            message={healthError.includes("令牌")
-              ? "无法读取 AI 连接状态。请先到“连接服务”保存有效的服务器令牌。"
-              : healthError}
-          />
-        ) : healthLoading && !health ? (
-          <p className="text-sm text-[var(--ui-text-subtle)]" role="status">正在读取服务端默认配置状态...</p>
-        ) : !health ? (
-          <p className="text-sm text-[var(--ui-text-subtle)]" role="status">暂无默认配置状态，请刷新重试。</p>
-        ) : (
-          <div className="grid min-w-0 gap-2 sm:grid-cols-2">
-            <AIMetric
-              icon={health?.ai_config?.configured ? CheckCircle2 : AlertTriangle}
-              label="配置状态"
-              value={health?.ai_config?.configured ? "已配置" : "未配置"}
-              tone={health?.ai_config?.configured ? "good" : "warn"}
+        <SectionTitle desc="使用已保存的每日总结路由发起一次请求。">测试 AI 连接</SectionTitle>
+        <div className="settings-form">
+          <div className="settings-field">
+            <label htmlFor="ai-test-content">测试文本</label>
+            <TextArea
+              id="ai-test-content"
+              value={testContent}
+              onChange={event => {
+                setTestContent(event.target.value);
+                setTestResult("");
+              }}
+              placeholder="输入短文或填入样例"
+              maxLength={12_000}
+              aria-describedby="ai-test-description"
+              className="h-28"
+              disabled={loading}
             />
-            <AIMetric icon={Cpu} label="全局默认模型" value={health?.ai_config?.model || "未知"} />
-            <AIMetric icon={Clock} label="超时" value={`${health?.ai_config?.timeout_secs || "45"} 秒`} />
-            <AIMetric icon={Gauge} label="输出上限" value={maxTokenLabel} />
-            <AIMetric icon={Sparkles} label="温度" value={health?.ai_config?.temperature || "0.2"} />
-            <AIMetric icon={Bot} label="重试 / 间隔" value={`${health?.ai_config?.retries || "2"} 次 · ${health?.ai_config?.min_interval_ms || "1200"} ms`} />
+            <span id="ai-test-description">文本将发送给模型服务，请避开密码、令牌和客户资料。</span>
           </div>
-        )}
+          {overallDirty && <StatusBox tone="warn" message="请保存 AI 配置和路由后再测试。" />}
+          {testResult && <StatusBox message={testResult} tone={tone} />}
+          <div className="settings-form-actions">
+            <SecondaryBtn onClick={() => { setTestContent(TEST_SAMPLE); setTestResult(""); }} disabled={loading}>填入样例</SecondaryBtn>
+            <PrimaryBtn onClick={() => void test()} loading={loading} disabled={!testContent.trim() || overallDirty || !config}>
+              {loading ? "请求中…" : "测试每日总结"}
+            </PrimaryBtn>
+          </div>
+        </div>
       </Card>
 
-      <Card>
-        <SectionTitle desc="测试使用服务器上已保存的 AI 配置；请勿输入密码、令牌或客户资料。">测试 AI 连接</SectionTitle>
-        <p id="ai-test-description" className="text-xs leading-5 text-[var(--ui-text-muted)]">合成样例只验证每日总结路由；其他任务需分别配置路由。</p>
-        {overallDirty && <p className="mt-2 text-xs text-[var(--ui-warning-text)]" role="status">当前有未保存的 AI 设置，请先保存后再测试，避免测试到旧配置。</p>}
-        <TextArea
-          value={testContent}
-          onChange={(event) => {
-            setTestContent(event.target.value);
-            setTestResult("");
-          }}
-          placeholder="粘贴一段不含敏感信息的内容，或使用下方合成样例"
-          maxLength={12_000}
-          aria-describedby="ai-test-description"
-          className="mt-3 h-28"
-        />
-        <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-          <SecondaryBtn onClick={() => { setTestContent(TEST_SAMPLE); setTestResult(""); }} disabled={loading}>
-            填入合成样例
-          </SecondaryBtn>
-          <PrimaryBtn onClick={() => void test()} disabled={loading || !testContent.trim() || overallDirty} aria-busy={loading}>
-            {loading ? "请求中..." : overallDirty ? "先保存 AI 设置" : "测试每日总结"}
-          </PrimaryBtn>
-        </div>
-        {testResult && <div className="mt-3"><StatusBox message={testResult} tone={tone} /></div>}
-      </Card>
+      {config && <SettingsDisclosure title="默认生成参数">
+        <dl className="settings-metrics">
+          <div><dt>温度</dt><dd>{config.temperature}</dd></div>
+          <div><dt>输出上限</dt><dd>{config.max_tokens ? `${config.max_tokens} tokens` : "不设上限"}</dd></div>
+          <div><dt>超时</dt><dd>{config.timeout_secs} 秒</dd></div>
+          <div><dt>重试次数</dt><dd>{config.retries} 次</dd></div>
+          <div><dt>请求最小间隔</dt><dd>{config.min_interval_ms} ms</dd></div>
+        </dl>
+      </SettingsDisclosure>}
       {dialog}
     </div>
   );
@@ -457,39 +390,10 @@ function ConfigField({
   children: ReactNode;
 }) {
   return (
-    <div className={`min-w-0 ${className}`}>
-      <label htmlFor={id} className="block text-sm font-semibold text-[var(--ui-text)]">{label}</label>
-      <div className="mt-2">{children}</div>
-      <p id={`${id}-description`} className="mt-2 text-xs leading-5 text-[var(--ui-text-subtle)]">{description}</p>
-    </div>
-  );
-}
-
-function AIMetric({
-  icon: Icon,
-  label,
-  value,
-  tone = "neutral",
-}: {
-  icon: typeof Bot;
-  label: string;
-  value: string;
-  tone?: "neutral" | "good" | "warn";
-}) {
-  const toneClass = {
-    neutral: "ui-status-muted",
-    good: "ui-status-success",
-    warn: "ui-status-warning",
-  }[tone];
-  return (
-    <div className="ui-panel-muted min-w-0 rounded-lg p-3">
-      <div className="flex items-center gap-2">
-        <span className={`flex h-7 w-7 items-center justify-center rounded-lg ${toneClass}`}>
-          <Icon size={15} />
-        </span>
-        <span className="text-xs text-[var(--ui-text-subtle)]">{label}</span>
-      </div>
-      <div className="mt-2 break-words text-sm font-semibold leading-5 text-[var(--ui-text)]">{value}</div>
+    <div className={`settings-field ${className}`}>
+      <label htmlFor={id}>{label}</label>
+      {children}
+      <span id={`${id}-description`}>{description}</span>
     </div>
   );
 }

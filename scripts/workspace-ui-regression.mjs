@@ -208,6 +208,8 @@ function jobSnapshot() {
   };
 }
 
+const frontendOrigin = new URL(process.env.KNOWLEDGE_FRONTEND_ORIGIN || "http://127.0.0.1:5173").origin;
+assert(["127.0.0.1", "localhost", "[::1]"].includes(new URL(frontendOrigin).hostname));
 const browser = await chromium.launch({
   executablePath: process.env.KNOWLEDGE_CHROME_PATH || "/usr/bin/google-chrome",
   headless: true,
@@ -236,6 +238,7 @@ await context.route("**/*", async (route) => {
       });
     if (method !== "GET")
       writes.push({ path, method, body: request.postData() });
+    if (path === "/ai/tasks") return send([]);
     if (path === "/knowledge-cards/labels") {
       if (failLabelLookup) {
         failLabelLookup = false;
@@ -360,7 +363,10 @@ await context.route("**/*", async (route) => {
         api_key_configured: aiConfigured,
       });
     }
-    if (path === "/ai/routing") return send(routing);
+    if (path === "/ai/routing") {
+      if (method === "PUT") routing = request.postDataJSON();
+      return send(routing);
+    }
     if (path === "/ai/prompt")
       return send({
         prompt: "测试系统提示词",
@@ -529,8 +535,7 @@ await context.route("**/*", async (route) => {
     }
     return send({});
   }
-  if (url.hostname === "127.0.0.1" && url.port === "5173")
-    return route.continue();
+  if (url.origin === frontendOrigin) return route.continue();
   return route.abort();
 });
 const page = await context.newPage();
@@ -543,14 +548,131 @@ async function check(name, run) {
   console.log("PASS", name);
 }
 async function go(path) {
-  await page.goto(`http://127.0.0.1:5173${path}`);
+  await page.goto(`${frontendOrigin}${path}`);
   await page.waitForTimeout(250);
 }
 async function shot(name) {
   await page.waitForTimeout(350); // Capture after the shared theme transition settles.
   await page.screenshot({ path: `${out}/${name}.png` });
 }
+async function settingsEdits() {
+  await go("/settings?tab=connect");
+  await page.locator("#server-url").waitFor();
+  await check(
+    "settings search locates category without losing form state",
+    async () => {
+      await page.locator("#server-url").fill(`${frontendOrigin}/api`);
+      await page.getByRole("searchbox", { name: "搜索设置分类" }).fill("模型");
+      await page.locator(".st-search-results button").click();
+      await page.locator("#ai-model").waitFor();
+      await page.getByRole("tab", { name: /连接服务/ }).click();
+      assert.equal(
+        await page.locator("#server-url").inputValue(),
+        `${frontendOrigin}/api`,
+      );
+    },
+  );
+  await check(
+    "failed connection test does not persist draft values",
+    async () => {
+      failConnection = true;
+      await page
+        .getByRole("button", { name: "测试并保存", exact: true })
+        .click();
+      await page.getByRole("alert").filter({ hasText: "访问令牌无效" }).waitFor();
+      assert.equal(
+        await page.evaluate(() => localStorage.getItem("server_url")),
+        "/api",
+      );
+      failConnection = false;
+    },
+  );
+  await check("connection can be tested, saved and cleared without changing server data", async () => {
+    const before = writes.length;
+    await page.getByRole("button", { name: "仅测试连接", exact: true }).click();
+    await page.getByText("连接测试通过。", { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => localStorage.getItem("server_url")), "/api");
+    await page.getByRole("button", { name: "测试并保存", exact: true }).click();
+    await page.waitForFunction(url => localStorage.getItem("server_url") === url, `${frontendOrigin}/api`);
+    await page.getByText("本机连接配置", { exact: true }).click();
+    await page.getByRole("button", { name: "清除本机配置", exact: true }).click();
+    await page.getByRole("dialog", { name: "清除此设备的连接配置？" })
+      .getByRole("button", { name: "清除配置", exact: true }).click();
+    await page.getByText("已清除此设备的连接配置。", { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => localStorage.getItem("server_url")), null);
+    assert.equal(writes.length, before);
+  });
+  await check(
+    "appearance uses visual options and persists preference",
+    async () => {
+      await page.getByRole("tab", { name: "外观", exact: true }).click();
+      await page.getByRole("button", { name: "深色", exact: true }).click();
+      assert.equal(
+        await page
+          .getByRole("button", { name: "深色", exact: true })
+          .getAttribute("aria-pressed"),
+        "true",
+      );
+      await shot("settings-appearance-dark");
+    },
+  );
+  await check(
+    "data management navigation does not trigger destructive operations",
+    async () => {
+      const before = writes.length;
+      await page.getByRole("tab", { name: "备份与迁移", exact: true }).click();
+      await page.getByRole("tab", { name: "导出与迁移", exact: true }).click();
+      await page.getByRole("tab", { name: "备份与恢复", exact: true }).click();
+      assert.equal(writes.length, before);
+      await shot("settings-data-dark");
+    },
+  );
+  await check("review and AI forms validate drafts and persist through the original API", async () => {
+    await page.getByRole("tab", { name: "复习计划", exact: true }).click();
+    const newCards = page.getByRole("spinbutton", { name: "每日新题上限", exact: true });
+    const reviewSave = page.getByRole("button", { name: "保存复习计划", exact: true });
+    await newCards.fill("");
+    const before = writes.length;
+    await reviewSave.click();
+    await page.getByRole("alert").filter({ hasText: "输入 0–100 的整数" }).waitFor();
+    assert.equal(writes.length, before);
+    await newCards.fill("0");
+    await reviewSave.click();
+    await page.getByText("复习计划已保存。", { exact: true }).waitFor();
+    assert.deepEqual(settings, { new_cards_per_day: 0, session_limit: 20 });
+
+    await page.getByRole("tab", { name: "AI 配置", exact: true }).click();
+    const model = page.getByRole("textbox", { name: "默认模型 ID", exact: true });
+    await model.fill("updated-test-model");
+    await page.getByRole("button", { name: "保存 AI 配置", exact: true }).click();
+    await page.getByText("已保存，下次 AI 请求时生效。", { exact: true }).waitFor();
+    assert.equal(config.model, "updated-test-model");
+    const beforeClear = writes.length;
+    await page.getByLabel("清除当前 API Key").check();
+    await page.getByRole("button", { name: "保存 AI 配置", exact: true }).click();
+    await page.getByRole("dialog", { name: "清除已保存的 API Key？" }).getByRole("button", { name: "取消", exact: true }).click();
+    assert.equal(writes.length, beforeClear);
+    await page.getByLabel("清除当前 API Key").uncheck();
+
+    await page.getByText("高级路由与模型档案", { exact: true }).click();
+    const extractionRoute = page.getByRole("combobox", { name: "知识条目提取使用的模型档案", exact: true });
+    await extractionRoute.click();
+    await page.getByRole("option", { name: /^跟随默认/ }).click();
+    await page.getByRole("button", { name: "保存路由设置", exact: true }).click();
+    await page.getByText("模型路由已保存，下一次 AI 请求会按任务使用对应档案。", { exact: true }).waitFor();
+    assert.equal(routing.routes.knowledge_extract, undefined);
+
+    await go("/settings?tab=review");
+    assert.equal(await newCards.inputValue(), "0");
+    await go("/settings?tab=ai");
+    assert.equal(await model.inputValue(), "updated-test-model");
+  });
+}
+
 try {
+  if (process.env.KNOWLEDGE_SETTINGS_ONLY === "1") {
+    await settingsEdits();
+  } else {
   for (const [route, selector, name] of [
     ["/knowledge", ".kl-card", "knowledge"],
     ["/review", ".rs-ready", "review-ready"],
@@ -735,63 +857,7 @@ try {
       assert.equal(await page.locator(".rp-period").count(), 2);
     },
   );
-  await go("/settings?tab=connect");
-  await page.locator("#server-url").waitFor();
-  await check(
-    "settings search locates category without losing form state",
-    async () => {
-      await page.locator("#server-url").fill("http://127.0.0.1:5173/api");
-      await page.getByRole("searchbox", { name: "搜索设置分类" }).fill("模型");
-      await page.locator(".st-search-results button").click();
-      await page.locator("#ai-model").waitFor();
-      await page.getByRole("tab", { name: /连接服务/ }).click();
-      assert.equal(
-        await page.locator("#server-url").inputValue(),
-        "http://127.0.0.1:5173/api",
-      );
-    },
-  );
-  await check(
-    "failed connection test does not persist draft values",
-    async () => {
-      failConnection = true;
-      await page
-        .getByRole("button", { name: "测试并保存", exact: true })
-        .click();
-      await page.waitForTimeout(160);
-      assert.equal(
-        await page.evaluate(() => localStorage.getItem("server_url")),
-        "/api",
-      );
-      failConnection = false;
-      await page.locator("#server-url").fill("/api");
-    },
-  );
-  await check(
-    "appearance uses visual options and persists preference",
-    async () => {
-      await page.getByRole("tab", { name: "外观", exact: true }).click();
-      await page.getByRole("button", { name: "深色", exact: true }).click();
-      assert.equal(
-        await page
-          .getByRole("button", { name: "深色", exact: true })
-          .getAttribute("aria-pressed"),
-        "true",
-      );
-      await shot("settings-appearance-dark");
-    },
-  );
-  await check(
-    "data management navigation does not trigger destructive operations",
-    async () => {
-      const before = writes.length;
-      await page.getByRole("tab", { name: "备份与迁移", exact: true }).click();
-      await page.getByRole("tab", { name: "导出与迁移", exact: true }).click();
-      await page.getByRole("tab", { name: "备份与恢复", exact: true }).click();
-      assert.equal(writes.length, before);
-      await shot("settings-data-dark");
-    },
-  );
+  await settingsEdits();
   for (const [route, selector, name] of [
     ["/knowledge", ".kl-card", "knowledge-dark"],
     ["/review", ".rs-ready", "review-dark"],
@@ -866,19 +932,18 @@ try {
     "the selected mobile settings category remains in view",
     async () => {
       await go("/settings?tab=appearance");
-      await page.getByRole("tab", { name: "外观", exact: true }).waitFor();
-      const rect = await page
-        .getByRole("tab", { name: "外观", exact: true })
-        .boundingBox();
+      const selector = page.getByRole("combobox", { name: "设置分类", exact: true });
+      await selector.waitFor();
+      const rect = await selector.boundingBox();
       assert(rect.x >= 0 && rect.x + rect.width <= 390);
-      await page.getByRole("tab", { name: "外观", exact: true }).focus();
+      await selector.press("Enter");
+      await page.getByRole("listbox").waitFor();
+      await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "option");
       await page.keyboard.press("Home");
-      assert.equal(
-        await page
-          .getByRole("tab", { name: "连接服务", exact: true })
-          .getAttribute("aria-selected"),
-        "true",
-      );
+      await page.waitForFunction(() => document.activeElement?.textContent?.includes("连接服务"));
+      await page.keyboard.press("Enter");
+      await page.locator("#settings-panel-connect").waitFor({ state: "visible" });
+      assert((await selector.innerText()).includes("连接服务"));
     },
   );
   await check(
@@ -999,6 +1064,7 @@ try {
     },
   );
   await page.emulateMedia({ reducedMotion: "reduce" });
+  }
   assert.deepEqual(errors, []);
   console.log("All checks passed:", checks.length);
 } catch (error) {

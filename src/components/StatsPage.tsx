@@ -7,7 +7,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis } from "recharts";
 import type { MouseEvent } from "react";
 import MonthPicker from "./workspace/MonthPicker";
-import { WallpaperSurface } from "./workspace/WallpaperSurface";
 import WorkspaceHeader from "./workspace/WorkspaceHeader";
 import { Tabs, TabsList, TabsTrigger } from "./ui/tabs";
 import * as Dialog from "@radix-ui/react-dialog";
@@ -680,7 +679,7 @@ export default function StatsPage({
           {statsTab === "records" && (
             <section className="ft-stats-view ft-stats-records">
               <div className="ft-records-summary">
-              <WallpaperSurface target="stats.metrics" className="ft-metrics">
+              <div className="ft-metrics">
                 <Metric
                   label="记录天数"
                   icon={CalendarRange}
@@ -713,8 +712,8 @@ export default function StatsPage({
                   unit="天"
                   note="不计为记录，也不会打断连续覆盖"
                 />
-              </WallpaperSurface>
-              <WallpaperSurface target="stats.monthlyOverview" className="ft-monthly-story">
+              </div>
+              <div className="ft-monthly-story">
                 <div className="ft-monthly-story-copy">
                   <h2>本月概览</h2>
                   <div className="ft-monthly-story-actions"><ReadingActions label="月度回顾操作" triggerText="回顾">
@@ -762,10 +761,10 @@ export default function StatsPage({
                     </span>
                   </div>
                 </div>
-              </WallpaperSurface>
+              </div>
               </div>
               <div className="ft-stats-overview">
-                <WallpaperSurface as="section" target="stats.calendar" className="ft-panel ft-calendar">
+                <section className="ft-panel ft-calendar">
                   <header className="ft-panel-heading">
                     <h2>记录月历</h2>
                     <span className="ft-caption">日期编辑 · 盾牌设状态</span>
@@ -814,9 +813,9 @@ export default function StatsPage({
                       未记录
                     </span>
                   </footer>
-                </WallpaperSurface>
+                </section>
                 <div className="ft-stats-aside">
-                  <WallpaperSurface as="section" target="stats.dailyWords" className="ft-panel ft-daily-words">
+                  <section className="ft-panel ft-daily-words">
                     <header className="ft-panel-heading">
                       <h2>每日字数</h2>
                       <span className="ft-caption">
@@ -865,8 +864,8 @@ export default function StatsPage({
                         <small>字</small>
                       </strong>
                     </div>
-                  </WallpaperSurface>
-                  <WallpaperSurface as="section" target="stats.quickReview" className="ft-panel ft-quick-review">
+                  </section>
+                  <section className="ft-panel ft-quick-review">
                     <h2>周期复盘</h2>
                     <div>
                       <button
@@ -883,9 +882,9 @@ export default function StatsPage({
                         查看复盘库
                       </button>
                     </div>
-                  </WallpaperSurface>
+                  </section>
                   {moodEntries.length > 0 && (
-                    <WallpaperSurface as="section" target="stats.moods" className="ft-panel ft-mood-records">
+                    <section className="ft-panel ft-mood-records">
                       <header className="ft-panel-heading">
                         <h2>心情记录</h2>
                         <span className="ft-caption">本月标记</span>
@@ -898,7 +897,7 @@ export default function StatsPage({
                           </span>
                         ))}
                       </div>
-                    </WallpaperSurface>
+                    </section>
                   )}
                 </div>
               </div>
@@ -957,7 +956,7 @@ export default function StatsPage({
                   </div>
                   {hasMemoryReviewData ? (
                     <div className="ft-memory-panels">
-                      <WallpaperSurface as="section" target="stats.reviewTrends" className="ft-panel ft-review-trends">
+                      <section className="ft-panel ft-review-trends">
                         <header className="ft-panel-heading">
                           <h2>近 30 天复习</h2>
                         </header>
@@ -987,8 +986,8 @@ export default function StatsPage({
                           <span>{reviewStats.daily[0]?.date}</span>
                           <span>{reviewStats.daily.at(-1)?.date}</span>
                         </div>
-                      </WallpaperSurface>
-                      <WallpaperSurface as="section" target="stats.upcoming" className="ft-panel ft-upcoming">
+                      </section>
+                      <section className="ft-panel ft-upcoming">
                         <header className="ft-panel-heading">
                           <h2>接下来 7 天</h2>
                         </header>
@@ -1008,7 +1007,7 @@ export default function StatsPage({
                             <strong>未来 7 天暂无待复习题</strong>
                           </div>
                         )}
-                      </WallpaperSurface>
+                      </section>
                     </div>
                   ) : (
                     <section className="ft-panel ft-memory-empty-state">
@@ -1021,7 +1020,7 @@ export default function StatsPage({
                       <span className="ft-memory-empty-badge">尚无复习记录</span>
                     </section>
                   )}
-                  <WallpaperSurface as="details" target="stats.heatmap" className="ft-panel ft-heatmap">
+                  <details className="ft-panel ft-heatmap">
                     <summary>
                       一年复习热力图
                       <ChevronRight size={15} />
@@ -1056,13 +1055,13 @@ export default function StatsPage({
                         </div>
                       </div>
                     )}
-                  </WallpaperSurface>
+                  </details>
                 </>
               )}
             </div>
           )}
           {statsTab === "knowledge" && (
-            <WallpaperSurface target="stats.knowledge" className="ft-stats-view ft-stats-section ft-stats-knowledge">
+            <div className="ft-stats-view ft-stats-section ft-stats-knowledge">
               <div className="ft-section-lead">
                 <div className="ft-section-copy">
                   <h2>知识整理</h2>
@@ -1122,10 +1121,10 @@ export default function StatsPage({
                   </section>
                 </>
               )}
-            </WallpaperSurface>
+            </div>
           )}
           {statsTab === "generate" && (
-            <WallpaperSurface target="stats.generate" className="ft-stats-view ft-stats-section ft-stats-generate">
+            <div className="ft-stats-view ft-stats-section ft-stats-generate">
               <div className="ft-section-lead">
                 <div className="ft-section-copy">
                   <h2>生成周期复盘</h2>
@@ -1241,7 +1240,7 @@ export default function StatsPage({
                   )}
                 </div>
               )}
-            </WallpaperSurface>
+            </div>
           )}
         </>
       )}

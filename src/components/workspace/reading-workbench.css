@@ -1,7 +1,7 @@
 /* Shared reading roles. Layout remains in each workspace's stylesheet. */
 :root { --ui-radius-field: 8px; --ui-radius-control: 8px; --ui-shadow-panel: 0 1px 2px rgb(20 30 45 / .035); }
 .dark { --ui-shadow-panel: 0 1px 2px rgb(0 0 0 / .12); }
-:is(.ui-panel,.ui-panel-muted,.wb-panel,.ft-panel,.st-card,.settings-card,.rp-period,.history-card,.reading-surface) { border-radius: var(--ui-radius-panel); box-shadow: var(--ui-shadow-panel); }
+:is(.ui-panel,.ui-panel-muted,.wb-panel,.ft-panel,.rp-period,.history-card,.reading-surface) { border-radius: var(--ui-radius-panel); box-shadow: var(--ui-shadow-panel); }
 :is(.ui-field,.ui-textarea,.ui-editor-surface,.wb-search,.ft-search-input,.ko-editor input,.ko-editor textarea,.ko-editor select) { border-radius: var(--ui-radius-field); }
 :is(.ui-button-primary,.ui-button-secondary,.ui-button-ghost,.ui-button-danger,.ui-button-success) { border-radius: var(--ui-radius-control); min-height: 36px; }
 .workbench-button { display:inline-flex; align-items:center; justify-content:center; gap:8px; font-size:13px; font-weight:550; transition:background-color 140ms,color 140ms,transform 100ms; }
@@ -112,10 +112,7 @@
 .app-shell :is(.ui-panel,.ui-panel-muted,.wb-panel,.ft-panel,.settings-card,.rp-period,.history-card) { border-radius:var(--ui-radius-panel); }
 .app-shell :is(.ui-button-primary,.ui-button-secondary,.ui-button-ghost,.ui-button-danger,.ui-button-success) { border-radius:var(--ui-radius-control); min-height:44px; }
 .reading-actions-sheet.ui-modal-surface { border-radius:28px 28px 0 0; }
-/* Wallpaper remains on the frame; the text always has an opaque reading surface. */
-.today-preview-surface[data-wallpaper-surface] .today-reading-document { background:var(--ui-surface); border-radius:20px; padding:20px; }
 @media (max-width:767px) {
-  #main-content .today-preview-surface[data-wallpaper-surface] .today-reading-document { padding:0; }
   .ui-floating-surface[role="menu"] [role="menuitem"] { min-height:44px; }
 }
 @media (max-width:767px) {
@@ -205,8 +202,6 @@
   #main-content .ft-stats .ft-records-summary .ft-metrics { gap:16px; }
   #main-content .ft-stats .ft-records-summary .ft-metric { min-height:116px;padding:20px 16px; }
   #main-content .ft-stats .ft-records-summary .ft-monthly-story { padding:24px; }
-  #main-content .st-navigation { margin-bottom:24px; }
-  #main-content .st-navigation .ui-select-trigger { width:100%; }
 }
 
 .ui-calendar-grid { grid-template-columns:repeat(7,minmax(0,1fr)); }
@@ -234,21 +229,6 @@
   .ft-stats .ft-records-summary .ft-monthly-story-visual { flex-wrap:wrap;width:100%; }
 }
 
-/* Runtime information uses one surface, with spacing between facts. */
-.runtime-overview { padding:28px; display:grid; gap:24px; }
-.runtime-heading { display:flex; justify-content:space-between; align-items:flex-start; gap:20px; }
-.runtime-heading h3 { display:flex; align-items:center; gap:10px; font-size:17px; font-weight:650; }
-.runtime-heading p { color:var(--ui-text-muted); font-size:13px; margin-top:8px; }
-.runtime-metrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:28px 32px; }
-.runtime-metrics > div { min-width:0; }
-.runtime-metrics dt { color:var(--ui-text-muted); font-size:12px; }
-.runtime-metrics dd { margin:8px 0 0; font-size:14px; font-weight:550; line-height:1.6; overflow-wrap:anywhere; }
-.runtime-actions { display:flex; flex-wrap:wrap; gap:12px; border-top:1px solid var(--ui-border); padding-top:20px; }
-.runtime-disk { height:4px; max-width:160px; margin-top:12px; border-radius:4px; background:var(--ui-surface-subtle); overflow:hidden; }
-.runtime-disk span { display:block; height:100%; background:var(--ui-accent-solid); }
-.runtime-disk span[data-warning=true] { background:var(--ui-danger-text); }
-@media (max-width:1023px) { .runtime-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); } }
-@media (max-width:767px) { .runtime-overview { padding:22px; gap:24px; } .runtime-metrics { grid-template-columns:minmax(0,1fr); gap:22px; } }
 @media (min-width:1280px) {
   .ft-history[data-detail=true] .history-list-pane { flex-basis:clamp(280px,26%,420px); }
 }

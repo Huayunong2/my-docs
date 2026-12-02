@@ -9,7 +9,6 @@ import { useWideLayout } from "../../lib/useWideLayout";
 import ResponsiveSplit, { preloadSplit } from "../workspace/ResponsiveSplit";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
-import { WallpaperSurface } from "../workspace/WallpaperSurface";
 import {
   ArrowUpRight,
   BookOpen,
@@ -207,7 +206,7 @@ export default function KnowledgeLibrary(p: Props) {
 
   const resultTitle = p.project || (p.cardSearch.q ? "搜索结果" : "全部知识");
   const library = (
-    <WallpaperSurface as="section" target="knowledge.library" className="kl-library" data-managing={selecting} aria-label="知识浏览">
+    <section className="kl-library" data-managing={selecting} aria-label="知识浏览">
       <div className="kl-library-top">
         <form
           noValidate
@@ -554,7 +553,7 @@ export default function KnowledgeLibrary(p: Props) {
           </button>
         </div>
       </footer>}
-    </WallpaperSurface>
+    </section>
   );
 
   return (

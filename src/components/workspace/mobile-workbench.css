@@ -26,9 +26,9 @@
   #main-content .wb-heading p { font-size: 12px; line-height: 1.6; margin-top: 5px; }
   #main-content .wb-header-actions { gap: 6px; }
   #main-content .wb-header-actions :is(button, a) { min-height: 44px; border-radius: 12px; }
-  #main-content :is(.ft-panel, .st-card, .settings-card, .rp-period-card) { border-radius: 18px; }
-  #main-content :is(.ft-tabs, .st-nav-tabs) { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
-  #main-content :is(.ft-tabs, .st-nav-tabs) [role="tab"] { flex-shrink: 0; min-height: 44px; }
+  #main-content :is(.ft-panel, .rp-period-card) { border-radius: 18px; }
+  #main-content .ft-tabs { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+  #main-content .ft-tabs [role="tab"] { flex-shrink: 0; min-height: 44px; }
   #main-content :is(.page-surface-today, .ft-search, .ft-search-results) { padding-bottom: 28px; }
   #main-content .page-surface-today .today-title-input { font-size: 25px; }
   #main-content .page-surface-today .today-preview-surface { padding: 20px; }
@@ -143,7 +143,7 @@
 /* Reading-first refinement: soft surfaces and progressively disclosed tools. */
 @media (max-width: 767px) {
   #main-content :is(.wb-page, .ft-page) { padding-top: 24px; }
-  #main-content :is(.wb-panel, .ft-panel, .settings-card, .rp-period, .history-card) {
+  #main-content :is(.wb-panel, .ft-panel, .rp-period, .history-card) {
     border-radius: var(--ui-radius-panel);
     border-color: var(--ui-border);
     box-shadow: var(--ui-shadow-panel);
@@ -194,15 +194,6 @@
   #main-content .ft-result-main h2 { font-size: 18px; }
   #main-content .ft-result-main p { line-height: 1.9; }
 
-  /* Settings becomes a compact category strip rather than a launchpad. */
-  #main-content .st-navigation .st-nav-tabs { display: flex; gap: 8px; padding: 2px 0 8px; overflow-x: auto; scrollbar-width: none; }
-  #main-content .st-navigation .st-nav-item { flex: 0 0 auto; width: auto; min-height: 44px; padding: 10px 15px; border-radius: 8px; }
-  #main-content .st-navigation .st-nav-icon { display: none; }
-  #main-content .st-navigation .st-nav-copy small { display: none; }
-  #main-content .st-category-eyebrow { display: none; }
-  #main-content .st-category-heading { padding-block: 10px 16px; }
-  #main-content .st-category-icon { border-radius: 16px; }
-  #main-content .st-category-heading h2 { font-size: 22px; }
   #main-content .ft-tabs [role="tablist"], #main-content .history-tabs { border-radius: 999px; background: var(--ui-surface-subtle); padding: 4px; border: 0; }
   #main-content .ft-tabs [role="tab"], #main-content .history-tab { border-radius: 999px; border: 0; min-height: 42px; }
   #main-content .ft-tabs [role="tab"][data-state="active"] { background: var(--ui-surface); box-shadow: 0 3px 10px rgb(39 70 53 / .06); }

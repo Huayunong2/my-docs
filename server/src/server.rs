@@ -16,12 +16,11 @@ use crate::middleware::{
 use crate::models::*;
 use crate::review;
 use crate::stats;
-use crate::wallpapers;
 
 use axum::{
     body::Body,
     extract::{DefaultBodyLimit, State},
-    http::{header, HeaderMap, HeaderValue, StatusCode, Uri},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     middleware,
     response::{IntoResponse, Json, Response},
     Router,
@@ -166,7 +165,7 @@ async fn export_full_package(State(db): State<AppState>) -> Result<Response, (St
             .lock()
             .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
         let path = exports_dir().join(format!("daily-summary-full-{}.zip", uuid::Uuid::new_v4()));
-        if let Err(error) = crate::wallpaper_package::write_package(&mut db, &path) {
+        if let Err(error) = crate::full_package::write_package(&mut db, &path) {
             let _ = std::fs::remove_file(&path);
             return Err((StatusCode::INTERNAL_SERVER_ERROR, error));
         }
@@ -211,7 +210,6 @@ async fn export_full_package(State(db): State<AppState>) -> Result<Response, (St
 
 async fn import_full_package(
     State(db): State<AppState>,
-    uri: Uri,
     headers: HeaderMap,
     body: Body,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
@@ -228,20 +226,6 @@ async fn import_full_package(
             "迁移包需要使用 ZIP 文件格式。".into(),
         ));
     }
-    let expected_revision = uri
-        .query()
-        .and_then(|query| {
-            query
-                .split('&')
-                .find_map(|pair| pair.strip_prefix("revision="))
-        })
-        .and_then(|value| value.parse::<i64>().ok())
-        .ok_or_else(|| {
-            (
-                StatusCode::BAD_REQUEST,
-                "缺少当前壁纸版本。请刷新后重新导入。".into(),
-            )
-        })?;
     if headers
         .get(header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
@@ -294,26 +278,14 @@ async fn import_full_package(
             let mut db = db
                 .lock()
                 .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-            crate::wallpaper_package::import_package(
-                &mut db,
-                &path,
-                expected_revision,
-                &backups_dir(),
-            )
-            .map_err(|error| match error {
-                crate::wallpaper_package::PackageImportError::Invalid(message) => {
-                    (StatusCode::BAD_REQUEST, message)
-                }
-                crate::wallpaper_package::PackageImportError::Conflict => (
-                    StatusCode::CONFLICT,
-                    "壁纸已在其他设备更新，请刷新后重新确认导入。".into(),
-                ),
-                crate::wallpaper_package::PackageImportError::QuotaExceeded => (
-                    StatusCode::INSUFFICIENT_STORAGE,
-                    "迁移包中的图片超过服务器 256 MiB 壁纸容量上限。".into(),
-                ),
-                crate::wallpaper_package::PackageImportError::Storage(message) => {
-                    (StatusCode::INTERNAL_SERVER_ERROR, message)
+            crate::full_package::import_package(&mut db, &path, &backups_dir()).map_err(|error| {
+                match error {
+                    crate::full_package::PackageImportError::Invalid(message) => {
+                        (StatusCode::BAD_REQUEST, message)
+                    }
+                    crate::full_package::PackageImportError::Storage(message) => {
+                        (StatusCode::INTERNAL_SERVER_ERROR, message)
+                    }
                 }
             })
         })();
@@ -642,52 +614,6 @@ fn build_router(db: Database) -> Router {
         .route(
             "/ai/routing",
             axum::routing::get(ai::get_ai_routing).put(ai::update_ai_routing),
-        )
-        .route("/wallpapers", axum::routing::get(wallpapers::snapshot))
-        .route(
-            "/wallpapers/preferences/:target",
-            axum::routing::put(wallpapers::update_target),
-        )
-        .route(
-            "/wallpapers/preferences",
-            axum::routing::put(wallpapers::replace_preferences),
-        )
-        .route(
-            "/wallpapers/assets",
-            axum::routing::post(wallpapers::upload_asset)
-                .delete(wallpapers::delete_assets)
-                .layer(DefaultBodyLimit::max(45 * 1024 * 1024)),
-        )
-        .route(
-            "/wallpapers/migrate-local",
-            axum::routing::post(wallpapers::migrate_local)
-                .layer(DefaultBodyLimit::max(257 * 1024 * 1024)),
-        )
-        .route(
-            "/wallpapers/assets/apply",
-            axum::routing::post(wallpapers::apply_targets),
-        )
-        .route(
-            "/wallpapers/assets/:id/:variant",
-            axum::routing::get(wallpapers::asset_variant),
-        )
-        .route(
-            "/wallpapers/default/restore",
-            axum::routing::post(wallpapers::restore_default),
-        )
-        .route(
-            "/wallpapers/presets",
-            axum::routing::post(wallpapers::save_preset),
-        )
-        .route(
-            "/wallpapers/presets/:id/apply",
-            axum::routing::post(wallpapers::apply_preset),
-        )
-        .route(
-            "/wallpapers/presets/:id",
-            axum::routing::put(wallpapers::update_preset)
-                .patch(wallpapers::rename_preset)
-                .delete(wallpapers::delete_preset),
         )
         .route("/health", axum::routing::get(detailed_health_check))
         .route("/articles/import", axum::routing::post(import_articles))
