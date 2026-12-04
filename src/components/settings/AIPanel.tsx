@@ -189,6 +189,11 @@ export default function AIPanel({ onDirtyChange }: { onDirtyChange?: (dirty: boo
 
   return (
     <div className="settings-panel-stack">
+      <div className="flex justify-end">
+        <SecondaryBtn onClick={event => window.dispatchEvent(new CustomEvent("ai-tasks-open", { detail: event.currentTarget }))}>
+          查看 AI 用量与任务
+        </SecondaryBtn>
+      </div>
       <Card>
         <div className="settings-section-header">
           <SectionTitle>模型服务</SectionTitle>

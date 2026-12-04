@@ -316,7 +316,7 @@ fn daily_records_and_knowledge_cards_share_named_spaces() {
 
     let topic = db
         .knowledge()
-        .create_space("  C++  ", "topic", "语言、标准库与工程实践")
+        .create_space("  C++  ", "topic", "语言、标准库与工程实践", None)
         .expect("create topic")
         .expect("topic should be created");
     assert_eq!(topic.name, "C++");
@@ -934,14 +934,14 @@ fn projects_survive_without_cards_and_batch_moves_keep_counts_consistent() {
     let long_space_name = "abcdefghijklmnopqrst".repeat(4);
     let long_space = db
         .knowledge()
-        .create_space(&long_space_name, "topic", "")
+        .create_space(&long_space_name, "topic", "", None)
         .expect("create long space")
         .expect("long space should be created");
     assert_eq!(long_space.name, long_space_name);
 
     let empty = db
         .knowledge()
-        .create_space("  FPGA-DIAG  ", "project", "")
+        .create_space("  FPGA-DIAG  ", "project", "", None)
         .expect("create project")
         .expect("project should be created");
     assert_eq!(empty.name, "FPGA-DIAG");
@@ -1013,7 +1013,7 @@ fn spaces_can_be_renamed_archived_and_restored_without_losing_relations() {
     let mut db = Database::new_in_memory().expect("in-memory database");
 
     db.knowledge()
-        .create_space("C++", "topic", "语言与工程实践")
+        .create_space("C++", "topic", "语言与工程实践", Some("code"))
         .expect("create space")
         .expect("space exists");
     let article = db
@@ -1034,10 +1034,17 @@ fn spaces_can_be_renamed_archived_and_restored_without_losing_relations() {
 
     let renamed = db
         .knowledge()
-        .update_space("C++", "C++ 学习", "topic", "标准库、语言特性与工程实践")
+        .update_space(
+            "C++",
+            "C++ 学习",
+            "topic",
+            "标准库、语言特性与工程实践",
+            None,
+        )
         .expect("rename space")
         .expect("renamed space exists");
     assert_eq!(renamed.name, "C++ 学习");
+    assert_eq!(renamed.icon, "code");
     assert_eq!(renamed.description, "标准库、语言特性与工程实践");
     assert_eq!(
         db.knowledge()
@@ -1094,7 +1101,7 @@ fn spaces_can_be_renamed_archived_and_restored_without_losing_relations() {
 fn archived_space_can_be_deleted_without_deleting_its_content() {
     let mut db = Database::new_in_memory().expect("in-memory database");
     db.knowledge()
-        .create_space("待清理项目", "project", "一次性目标")
+        .create_space("待清理项目", "project", "一次性目标", None)
         .expect("create space")
         .expect("space exists");
     let article = db
@@ -1925,7 +1932,7 @@ fn portable_archive_preserves_spaces_and_multiple_review_items() {
     let mut source = Database::new_in_memory().expect("source database");
     source
         .knowledge()
-        .create_space("C++", "topic", "长期学习领域")
+        .create_space("C++", "topic", "长期学习领域", Some("code"))
         .expect("create topic")
         .expect("topic exists");
     let article = source
@@ -1964,6 +1971,7 @@ fn portable_archive_preserves_spaces_and_multiple_review_items() {
         .export_json()
         .expect("export archive");
     assert_eq!(archive["version"], json!(4));
+    assert_eq!(archive["space_icons"]["C++"], "code");
     assert_eq!(archive["articles"][0]["spaces"], json!(["C++"]));
     assert_eq!(archive["review_items"].as_array().unwrap().len(), 2);
 
@@ -1972,6 +1980,10 @@ fn portable_archive_preserves_spaces_and_multiple_review_items() {
         .portable_archive()
         .import_json(archive)
         .expect("import archive");
+    assert_eq!(
+        target.knowledge().find_space("C++").unwrap().unwrap().icon,
+        "code"
+    );
     let restored_article = target
         .articles()
         .find_by_id(&article.id)

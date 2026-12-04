@@ -54,6 +54,7 @@
   .shell-mobile-nav .shell-mobile-link[aria-current="page"],
   .shell-mobile-nav .shell-mobile-link[data-active="true"] { background: var(--ui-surface-selected); color: var(--ui-accent-text); }
   .shell-mobile-link svg { width: 21px; height: 21px; stroke-width: 1.7; }
+  .shell-mobile-link .shell-category-icon { width: 24px; height: 24px; }
   .shell-more-dialog { border-radius: 24px 24px 0 0; padding: 22px 20px calc(22px + env(safe-area-inset-bottom)); }
   .shell-more-dialog nav { gap: 8px; }
   .shell-more-dialog nav a { min-height: 56px; border-radius: 14px; background: var(--ui-surface-subtle); border-color: transparent; }

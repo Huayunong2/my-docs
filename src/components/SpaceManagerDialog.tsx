@@ -1,5 +1,5 @@
 import { Input, Textarea } from "./ui/reading-surface";
-import { useEffect, useState, type FormEvent, type RefObject } from "react";
+import { useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   Archive,
@@ -10,12 +10,16 @@ import {
   Plus,
   RotateCcw,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
 import * as api from "../lib/api";
 import { useConfirmDialog } from "./ui/Feedback";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "./ui/select";
+import { Button } from "./ui/button";
+import { SpaceIcon, spaceIconGroups } from "./knowledge/SpaceIcon";
+import { readSpaceIcon, spaceIconFileTypes } from "../lib/spaceIconImport";
 
 type SpaceChange = {
   previousName?: string;
@@ -26,12 +30,14 @@ type SpaceForm = {
   name: string;
   kind: api.SpaceKind;
   description: string;
+  icon: string;
 };
 
 const emptyForm: SpaceForm = {
   name: "",
   kind: "topic",
   description: "",
+  icon: "",
 };
 
 function kindLabel(kind?: api.SpaceKind) {
@@ -55,6 +61,11 @@ export default function SpaceManagerDialog({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [importing, setImporting] = useState(false);
+  const [iconError, setIconError] = useState("");
+  const nameInput = useRef<HTMLInputElement>(null);
+  const iconInput = useRef<HTMLInputElement>(null);
+  const importRequest = useRef(0);
   const { confirm, dialog } = useConfirmDialog();
 
   const loadSpaces = async (change?: SpaceChange) => {
@@ -76,33 +87,55 @@ export default function SpaceManagerDialog({
     if (!open) return;
     setEditingName(null);
     setForm(emptyForm);
+    setImporting(false);
+    setIconError("");
     void loadSpaces();
+    return () => { importRequest.current += 1; };
   }, [open]);
 
   const startCreate = () => {
+    setIconError("");
     setEditingName(null);
     setForm(emptyForm);
+    nameInput.current?.focus();
   };
 
   const startEdit = (space: api.KnowledgeProject) => {
+    setIconError("");
     setEditingName(space.name);
     setForm({
       name: space.name,
       kind: space.kind === "project" ? "project" : "topic",
       description: space.description || "",
+      icon: space.icon || "",
     });
+    nameInput.current?.focus();
+  };
+
+  const importIcon = async (file: File) => {
+    const request = ++importRequest.current;
+    setImporting(true);
+    setIconError("");
+    try {
+      const icon = await readSpaceIcon(file);
+      if (request === importRequest.current) setForm(current => ({ ...current, icon }));
+    } catch (error) {
+      if (request === importRequest.current) setIconError(api.getErrorMessage(error));
+    } finally {
+      if (request === importRequest.current) setImporting(false);
+    }
   };
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const name = form.name.trim();
-    if (!name) return;
+    if (!name || importing || saving) return;
     setSaving(true);
     setError("");
     try {
       const saved = editingName
-        ? await api.updateSpace(editingName, { name, kind: form.kind, description: form.description })
-        : await api.createSpace(name, form.kind, form.description);
+        ? await api.updateSpace(editingName, { ...form, name })
+        : await api.createSpace(name, form.kind, form.description, form.icon);
       await loadSpaces(editingName ? { previousName: editingName, nextName: saved.name } : undefined);
       const message = editingName
         ? `空间「${saved.name}」已更新。`
@@ -110,7 +143,7 @@ export default function SpaceManagerDialog({
       toast.success(message);
       if (editingName) {
         setEditingName(saved.name);
-        setForm({ name: saved.name, kind: saved.kind || "topic", description: saved.description || "" });
+        setForm({ name: saved.name, kind: saved.kind || "topic", description: saved.description || "", icon: saved.icon || "" });
       } else {
         setForm(emptyForm);
       }
@@ -196,9 +229,6 @@ export default function SpaceManagerDialog({
     }
   };
 
-  const activeSpaces = spaces.filter((space) => space.status !== "archived");
-  const archivedSpaces = spaces.filter((space) => space.status === "archived");
-
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
@@ -231,20 +261,8 @@ export default function SpaceManagerDialog({
 
           {error && <div className="ui-alert-bad mt-4" role="alert">{error}</div>}
 
-          <div className="mt-5 grid items-stretch gap-4 sm:grid-cols-[minmax(0,1fr)_300px]">
-            <section className="order-2 flex min-w-0 flex-col sm:order-1">
-              <div className="mb-2 flex items-center justify-between gap-3">
-                <div>
-                  <h2 className="text-[13px] font-semibold leading-5 text-[var(--ui-text)]">空间目录</h2>
-                  <p className="mt-1 text-xs leading-4 text-[var(--ui-text-subtle)]">
-                    {activeSpaces.length} 个活跃 · {archivedSpaces.length} 个已归档
-                  </p>
-                </div>
-                <button type="button" onClick={startCreate} disabled={loading || saving} className="ui-button-secondary h-11 min-h-11 px-2.5 text-xs md:h-9 md:min-h-9">
-                  <Plus size={14} /> 新建空间
-                </button>
-              </div>
-
+          <div className="mt-5 grid items-stretch gap-4 md:grid-cols-2">
+            <section aria-label="空间列表" className="order-2 flex min-w-0 flex-col md:order-1">
               <div className="ui-panel-muted flex-1 overflow-hidden">
                 {loading ? (
                   <div className="px-4 py-10 text-center text-xs text-[var(--ui-text-muted)]" role="status">正在加载空间...</div>
@@ -253,7 +271,6 @@ export default function SpaceManagerDialog({
                     <span className="ui-status-muted flex h-10 w-10 items-center justify-center rounded-xl"><Folder size={18} /></span>
                     <p className="mt-3 text-xs font-medium text-[var(--ui-text)]">还没有空间</p>
                     <p className="mt-1 text-xs leading-5 text-[var(--ui-text-subtle)]">为长期领域或具体目标建立一个清晰的入口。</p>
-                    <button type="button" onClick={startCreate} className="ui-button-primary mt-4 h-11 min-h-11 px-3 text-xs md:h-9 md:min-h-9"><Plus size={14} /> 创建第一个空间</button>
                   </div>
                 ) : (
                   <div className="divide-y divide-[var(--ui-border)]">
@@ -262,7 +279,7 @@ export default function SpaceManagerDialog({
                       return (
                         <div key={space.name} className="flex items-start gap-3 px-3 py-3 sm:px-4">
                           <span className={["mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg", archived ? "ui-status-muted" : "ui-status-accent"].join(" ")}>
-                            {archived ? <Archive size={15} /> : <Folder size={15} />}
+                            <SpaceIcon {...space} />
                           </span>
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-1.5">
@@ -278,7 +295,7 @@ export default function SpaceManagerDialog({
                             </p>
                           </div>
                           <div className="flex shrink-0 items-center gap-1">
-                            <button type="button" onClick={() => startEdit(space)} disabled={saving} className="ui-icon-button h-11 w-11 md:h-9 md:w-9" aria-label={`编辑空间：${space.name}`} title="编辑">
+                            <button type="button" onClick={() => startEdit(space)} disabled={saving || importing} className="ui-icon-button h-11 w-11 md:h-9 md:w-9" aria-label={`编辑空间：${space.name}`} title="编辑">
                               <Pencil size={14} />
                             </button>
                             {archived ? (
@@ -304,18 +321,23 @@ export default function SpaceManagerDialog({
               </div>
             </section>
 
-            <section className="order-1 flex min-w-0 sm:order-2">
+            <section className="order-1 flex min-w-0 md:order-2">
               <form noValidate onSubmit={(event) => void submit(event)} className="ui-panel-muted flex h-full w-full flex-col p-3.5 sm:p-4">
                 <div className="flex items-center justify-between gap-2">
                   <div>
                     <h2 className="text-[13px] font-semibold leading-5 text-[var(--ui-text)]">{editingName ? "编辑空间" : "新建空间"}</h2>
                     <p className="mt-1 text-xs leading-4 text-[var(--ui-text-subtle)]">给它一个稳定、易检索的名称。</p>
                   </div>
-                  {editingName && <span className="ui-status-muted rounded-md px-1.5 py-0.5 text-[11px]">{kindLabel(form.kind)}</span>}
+                  {editingName && (
+                    <Button type="button" size="small" className="shrink-0 max-md:min-h-11" disabled={loading || saving || importing} onClick={startCreate}>
+                      <Plus size={14} /> 新建空间
+                    </Button>
+                  )}
                 </div>
                 <label className="mt-4 block text-xs font-medium text-[var(--ui-text-muted)]">
                   名称
                   <Input
+                    ref={nameInput}
                     value={form.name}
                     onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))}
                     placeholder="例如：C++ 或 FPGA-DIAG"
@@ -334,6 +356,46 @@ export default function SpaceManagerDialog({
                     </SelectContent>
                   </Select>
                 </label>
+                <div className="mt-3">
+                  <label htmlFor="space-icon-choice" className="block text-xs font-medium text-[var(--ui-text-muted)]">空间图标</label>
+                  <div className="mt-1.5 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 max-[360px]:grid-cols-1">
+                    <Select
+                      value={form.icon.startsWith("png:") ? "custom" : form.icon || "auto"}
+                      onValueChange={value => {
+                        if (!value || value === "custom") return;
+                        setIconError("");
+                        setForm(current => ({ ...current, icon: value === "auto" ? "" : value }));
+                      }}
+                      disabled={saving || importing}
+                    >
+                      <SelectTrigger id="space-icon-choice" className="min-w-0 whitespace-nowrap max-md:min-h-11"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="auto"><span className="flex items-center gap-2"><SpaceIcon name={form.name} kind={form.kind} />自动搭配</span></SelectItem>
+                        {spaceIconGroups.map(({ label, icons }) => (
+                          <SelectGroup key={label}>
+                            <SelectLabel>{label}</SelectLabel>
+                            {Object.entries(icons).map(([id, { label: iconLabel }]) => (
+                              <SelectItem key={id} value={id}><span className="flex items-center gap-2"><SpaceIcon name={form.name} icon={id} />{iconLabel}</span></SelectItem>
+                            ))}
+                          </SelectGroup>
+                        ))}
+                        <SelectItem value="custom" disabled={!form.icon.startsWith("png:")} className={form.icon.startsWith("png:") ? undefined : "hidden"}>
+                          <span className="flex items-center gap-2"><SpaceIcon {...form} />已导入</span>
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <Button type="button" className="max-md:min-h-11" disabled={saving || importing} onClick={() => iconInput.current?.click()}>
+                      <Upload size={15} />{importing ? "处理中…" : "导入图标"}
+                    </Button>
+                    <input ref={iconInput} type="file" className="hidden" accept={spaceIconFileTypes} aria-label="导入空间图标" onChange={event => {
+                      const file = event.currentTarget.files?.[0];
+                      event.currentTarget.value = "";
+                      if (file) void importIcon(file);
+                    }} />
+                  </div>
+                  <p className="mt-1 text-xs text-[var(--ui-text-subtle)]">SVG、PNG、JPEG 或 WebP，最多 256 KB。</p>
+                  {iconError && <p className="ui-alert-bad mt-2" role="alert">{iconError}</p>}
+                </div>
                 <label className="mt-3 block text-xs font-medium text-[var(--ui-text-muted)]">
                   说明 <span className="font-normal text-[var(--ui-text-subtle)]">（可选）</span>
                   <Textarea
@@ -345,7 +407,7 @@ export default function SpaceManagerDialog({
                   />
                 </label>
                 <div className="mt-auto flex items-center justify-end gap-2 pt-4">
-                  <button type="submit" disabled={saving || !form.name.trim()} className="ui-button-primary h-11 min-h-11 px-3 text-xs md:h-9 md:min-h-9">
+                  <button type="submit" disabled={saving || importing || !form.name.trim()} className="ui-button-primary h-11 min-h-11 px-3 text-xs md:h-9 md:min-h-9">
                     {saving ? "保存中..." : <><Check size={14} /> {editingName ? "保存修改" : "创建空间"}</>}
                   </button>
                 </div>

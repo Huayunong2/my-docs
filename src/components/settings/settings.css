@@ -283,7 +283,10 @@
 }
 
 .settings-disclosure-summary::-webkit-details-marker { display: none; }
-.settings-disclosure-summary:hover { background: var(--ui-surface-hover); }
+.settings-disclosure-summary:focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: -3px;
+}
 .settings-disclosure-summary strong { font-size: 14px; font-weight: 650; }
 .settings-disclosure-summary small {
   display: block;
@@ -293,9 +296,23 @@
   line-height: 1.6;
 }
 
-.settings-disclosure-summary svg { flex: none; color: var(--ui-text-muted); }
+.settings-disclosure-summary svg {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 5px;
+  border-radius: 50%;
+  color: var(--ui-text-muted);
+}
+.settings-disclosure-summary:is(:hover, :focus-visible) svg {
+  background: var(--ui-surface-hover);
+  color: var(--ui-text);
+}
 .settings-disclosure-card[open] > summary { border-radius: var(--ui-radius-panel) var(--ui-radius-panel) 0 0; }
-.settings-disclosure-card[open] > summary svg { transform: rotate(180deg); }
+.settings-disclosure-card[open] > summary svg {
+  transform: rotate(180deg);
+  color: var(--ui-accent-text);
+}
 .settings-disclosure-body {
   min-width: 0;
   padding: var(--settings-padding);

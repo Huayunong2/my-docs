@@ -19,11 +19,17 @@ interface CandidateQueue {
 }
 const emptyQueue: CandidateQueue = { candidates: [], keys: [], active: 0, skipped: [], drafts: {} };
 
-function restoreTaskFocus() {
-  const launcher = document.getElementById("ai-task-launcher");
-  if (launcher?.getClientRects().length) launcher.focus();
-  else document.querySelector<HTMLElement>('.shell-mobile-nav [aria-label="打开更多入口"]')?.focus();
+function restoreTaskFocus(origin: HTMLElement | null) {
+  const targets = [
+    origin,
+    document.getElementById("ai-task-launcher"),
+    document.querySelector<HTMLElement>('.shell-mobile-nav [aria-label="打开更多入口"]'),
+    document.getElementById("main-content"),
+  ];
+  targets.find(element => element?.isConnected && element.getClientRects().length)?.focus({ preventScroll: true });
 }
+
+const isActive = (task: api.AiTaskView) => task.status === "running" || task.status === "queued";
 
 const taskNames: Record<api.AiTaskId, string> = {
   daily_summary: "每日总结",
@@ -54,10 +60,12 @@ export default function AiTaskTray({
   open,
   onOpenChange,
   onRunningCountChange,
+  returnFocus,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onRunningCountChange: (count: number) => void;
+  returnFocus: { current: HTMLElement | null };
 }) {
   const [mobile, setMobile] = useState(() => matchMedia("(max-width: 767px)").matches);
   const [viewportHeight, setViewportHeight] = useState(() => window.visualViewport?.height || innerHeight);
@@ -93,7 +101,7 @@ export default function AiTaskTray({
   const query = useQuery({
     queryKey: ["aiTasks", api.getServerUrl()],
     queryFn: api.listAiTasks,
-    refetchInterval: open ? 1500 : 10000,
+    refetchInterval: (state) => open || state.state.data?.some(isActive) ? 1500 : false,
   });
   const detail = useQuery({
     queryKey: ["aiTask", api.getServerUrl(), selected],
@@ -123,7 +131,7 @@ export default function AiTaskTray({
 
   const tasks = query.data ?? [];
   const task = detail.data || tasks.find((item) => item.id === selected);
-  const running = tasks.filter((item) => item.status === "running").length;
+  const running = tasks.filter(isActive).length;
   const inputTokens = tasks.reduce((total, item) => total + (item.usage?.prompt_tokens ?? 0), 0);
   const outputTokens = tasks.reduce((total, item) => total + (item.usage?.completion_tokens ?? 0), 0);
   const hasKnownUsage = tasks.some((item) => item.usage !== null);
@@ -134,12 +142,12 @@ export default function AiTaskTray({
 
   useEffect(() => { onRunningCountChange(running); }, [running, onRunningCountChange]);
   useLayoutEffect(() => {
-    if (wasOpen.current && !open) restoreTaskFocus();
+    if (wasOpen.current && !open) restoreTaskFocus(returnFocus.current);
     wasOpen.current = open;
-  }, [open]);
+  }, [open, returnFocus]);
   useEffect(() => {
     if (!open || mobile) return;
-    const anchor = document.getElementById("ai-task-launcher");
+    const anchor = returnFocus.current || document.getElementById("ai-task-launcher");
     if (!anchor) return;
     const rect = anchor.getBoundingClientRect();
     const width = Math.min(452, innerWidth - 24);
@@ -148,7 +156,7 @@ export default function AiTaskTray({
     const below = rect.bottom + 12;
     const top = below + height <= innerHeight - 12 ? below : Math.max(12, rect.top - height - 12);
     setPopover({ left, top });
-  }, [open, selected, mobile, viewportHeight]);
+  }, [open, selected, mobile, viewportHeight, returnFocus]);
 
   const runAction = async (action: () => Promise<unknown>) => {
     if (actionLock.current) return;
@@ -189,7 +197,7 @@ export default function AiTaskTray({
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            restoreTaskFocus();
+            restoreTaskFocus(returnFocus.current);
           }}
         >
           <header>

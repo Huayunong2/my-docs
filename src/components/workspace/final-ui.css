@@ -37,13 +37,6 @@
   white-space: nowrap;
 }
 .shell-logo {
-  width: 33px;
-  height: 33px;
-  display: grid;
-  place-items: center;
-  color: white;
-  background: var(--ui-accent-solid);
-  border-radius: 9px;
   flex-shrink: 0;
 }
 .shell-icon {

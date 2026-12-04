@@ -448,6 +448,7 @@ export interface KnowledgeProject {
   kind?: SpaceKind;
   description?: string;
   status?: SpaceStatus;
+  icon?: string;
 }
 
 export type ReviewItemType = "basic" | "cloze" | "code" | "compare" | "scenario";
@@ -690,14 +691,14 @@ export function listSpaces(options?: ReadRequestOptions, includeArchived = false
   return httpRequest<KnowledgeProject[]>(`/spaces${query}`, options).then((items) => items.map(mapSpace));
 }
 
-export function createSpace(name: string, kind: SpaceKind = "topic", description = "") {
+export function createSpace(name: string, kind: SpaceKind = "topic", description = "", icon?: string) {
   return httpRequest<KnowledgeProject>("/spaces", {
     method: "POST",
-    body: JSON.stringify({ name, kind, description }),
+    body: JSON.stringify({ name, kind, description, icon }),
   }).then(mapSpace);
 }
 
-export function updateSpace(currentName: string, payload: { name: string; kind: SpaceKind; description: string }) {
+export function updateSpace(currentName: string, payload: { name: string; kind: SpaceKind; description: string; icon?: string }) {
   return httpRequest<KnowledgeProject>(`/spaces/${encodeURIComponent(currentName)}`, {
     method: "PATCH",
     body: JSON.stringify(payload),

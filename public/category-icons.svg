@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+  <symbol id="today" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M7.5 3.5H14l4.5 4.5v11a1.5 1.5 0 0 1-1.5 1.5H7.5A2 2 0 0 1 5.5 18.5v-13a2 2 0 0 1 2-2Z"/>
+    <path d="M14 3.5v4a.5.5 0 0 0 .5.5h4M9 12h6m-6 4h3"/>
+  </symbol>
+  <symbol id="history" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="4.5" y="7" width="12" height="13.5" rx="2"/>
+    <path d="M8.5 3.5h9a2 2 0 0 1 2 2v11M8 11.5h5m-5 4h5"/>
+  </symbol>
+  <symbol id="knowledge" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M7 3.5h11.5v17H7a2.5 2.5 0 0 1-2.5-2.5V6A2.5 2.5 0 0 1 7 3.5ZM4.5 18A2.5 2.5 0 0 1 7 15.5h11.5"/>
+    <path d="M10 3.5v8l2-1.5 2 1.5v-8"/>
+  </symbol>
+  <symbol id="review" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M20 4v4.5h-4.5m4.1.1a8.4 8.4 0 1 0 .4 6.1"/>
+    <path d="m9 12 2 2 4-4"/>
+  </symbol>
+  <symbol id="reviews" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 6.5a6 6 0 0 0-4-1.5H3.5v13.5H8c1.5 0 2.9.5 4 1.5 1.1-1 2.5-1.5 4-1.5h4.5V5H16a6 6 0 0 0-4 1.5Zm0 0V20M7 9.5h1.5m7 0H17M7 13h1.5m7 0H17"/>
+  </symbol>
+  <symbol id="stats" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3.5 20h17M6.5 16v-4m5.5 4V8.5m5.5 7.5V4.5"/>
+  </symbol>
+  <symbol id="search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="10.5" cy="10.5" r="6"/>
+    <path d="m15 15 4.5 4.5"/>
+  </symbol>
+  <symbol id="settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 8h4m4 0h8M4 16h8m4 0h4"/>
+    <circle cx="10" cy="8" r="2"/>
+    <circle cx="14" cy="16" r="2"/>
+  </symbol>
+</svg>

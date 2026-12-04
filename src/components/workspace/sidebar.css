@@ -20,15 +20,6 @@
   letter-spacing: -0.025em;
   font-weight: 650;
 }
-.sb-refined .shell-logo {
-  width: 34px;
-  height: 34px;
-  border-radius: 9px;
-  background: var(--ui-surface-raised);
-  border: 1px solid var(--ui-border);
-  color: var(--ui-text);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.035);
-}
 .sb-refined .shell-command {
   min-height: 40px;
   padding: 0 11px;

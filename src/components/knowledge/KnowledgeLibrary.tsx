@@ -3,6 +3,7 @@ import ReadingActions from "../workspace/ReadingActions";
 import { Button, IconButton } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import { Input } from "../ui/reading-surface";
+import { SpaceIcon } from "./SpaceIcon";
 import { getServerUrl } from "../../lib/api";
 import { useReadingScroll } from "../../lib/useReadingScroll";
 import { useWideLayout } from "../../lib/useWideLayout";
@@ -12,7 +13,6 @@ import { Link } from "@tanstack/react-router";
 import {
   ArrowUpRight,
   BookOpen,
-  Boxes,
   Check,
   ChevronLeft,
   Layers3,
@@ -609,11 +609,7 @@ export default function KnowledgeLibrary(p: Props) {
                 }
                 title={space.description || space.name}
               >
-                {space.kind === "project" ? (
-                  <Boxes size={16} />
-                ) : (
-                  <Folder size={16} />
-                )}
+                <SpaceIcon {...space} />
                 <span>{space.name}</span>
                 <small>{space.count}</small>
               </button>

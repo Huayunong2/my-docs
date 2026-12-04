@@ -19,51 +19,51 @@ import { Link } from "@tanstack/react-router";
 import {
   ArrowUp,
   Sparkles,
-  BarChart3,
-  BookMarked,
-  BookOpenText,
-  Brain,
-  CalendarDays,
   ChevronRight,
   ChevronsUpDown,
   Check,
   Keyboard,
-  FileText,
   MoreHorizontal,
   Monitor,
   Moon,
-  NotebookPen,
   PanelLeftClose,
   PanelLeftOpen,
   Search,
-  Settings,
   Sun,
   X,
-  type LucideIcon,
 } from "lucide-react";
 import type { Page } from "../App";
 import { readLocalStorage, writeLocalStorage } from "../lib/storage";
 import { themeModeLabels, themeModes, type ThemeMode } from "../lib/theme";
 import "./workspace/final-ui.css";
 
-type NavItem = { id: Page; label: string; icon: LucideIcon };
+type NavItem = { id: Exclude<Page, "archive">; label: string };
 const primary: NavItem[] = [
-  { id: "today", label: "今日", icon: NotebookPen },
-  { id: "history", label: "记录", icon: CalendarDays },
-  { id: "knowledge", label: "知识", icon: BookMarked },
+  { id: "today", label: "今日" },
+  { id: "history", label: "记录" },
+  { id: "knowledge", label: "知识" },
 ];
 const learning: NavItem[] = [
-  { id: "review", label: "复习", icon: Brain },
-  { id: "reviews", label: "复盘", icon: BookOpenText },
-  { id: "stats", label: "统计", icon: BarChart3 },
+  { id: "review", label: "复习" },
+  { id: "reviews", label: "复盘" },
+  { id: "stats", label: "统计" },
 ];
 const utilities: NavItem[] = [
-  { id: "search", label: "搜索", icon: Search },
-  { id: "settings", label: "设置", icon: Settings },
+  { id: "search", label: "搜索" },
+  { id: "settings", label: "设置" },
 ];
 const mobilePrimary = [primary[0], primary[2], learning[0], learning[1]];
 const mobileMore = [primary[1], learning[2], ...utilities];
 const themeIcons = { system: Monitor, light: Sun, dark: Moon };
+
+function CategoryIcon({ id, size }: { id: NavItem["id"]; size: number }) {
+  return (
+    <svg className="shell-category-icon" width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+      <use href={`/category-icons.svg#${id}`} />
+    </svg>
+  );
+}
+
 interface SidebarProps {
   page: Page;
   onPrefetch: (page: Page) => void;
@@ -74,6 +74,7 @@ interface SidebarProps {
   themeMode: ThemeMode;
   onChangeThemeMode: (mode: ThemeMode) => void;
   dueCount?: number | null;
+  aiRunning: boolean;
 }
 
 export default function Sidebar(p: SidebarProps) {
@@ -81,6 +82,7 @@ export default function Sidebar(p: SidebarProps) {
     () => readLocalStorage("sidebar-collapsed") === "1",
   );
   const [moreOpen, setMoreOpen] = useState(false);
+  const moreTrigger = useRef<HTMLButtonElement>(null);
   const openAiAfterClose = useRef(false);
   const [hint, setHint] = useState<{
     key: string;
@@ -221,7 +223,7 @@ export default function Sidebar(p: SidebarProps) {
       className={mobile ? "shell-mobile-link" : "shell-nav-link"}
     >
       <span className="sb-nav-icon">
-        <item.icon size={mobile ? 20 : 18} strokeWidth={1.8} />
+        <CategoryIcon id={item.id} size={mobile ? 24 : collapsed ? 21 : 22} />
       </span>
       <span className="shell-nav-label">{item.label}</span>
       {badge(item.id)}
@@ -242,9 +244,7 @@ export default function Sidebar(p: SidebarProps) {
       >
         <div className="shell-brand">
           <Link to="/today" search={{} as never} aria-label="今日记录">
-            <span className="shell-logo">
-              <FileText size={18} />
-            </span>
+            <img className="shell-logo" src="/icon.svg" width={34} height={34} alt="" />
             <strong>每日总结</strong>
           </Link>
           <button
@@ -381,6 +381,7 @@ export default function Sidebar(p: SidebarProps) {
           {mobilePrimary.map((item) => navLink(item, true))}
           <Dialog.Trigger asChild>
             <button
+              ref={moreTrigger}
               type="button"
               className="shell-mobile-link"
               data-active={mobileMore.some((item) => item.id === p.page)}
@@ -397,7 +398,7 @@ export default function Sidebar(p: SidebarProps) {
             if (!openAiAfterClose.current) return;
             openAiAfterClose.current = false;
             event.preventDefault();
-            window.dispatchEvent(new Event("ai-tasks-open"));
+            window.dispatchEvent(new CustomEvent("ai-tasks-open", { detail: moreTrigger.current }));
           }}>
             <header>
               <Dialog.Title>更多</Dialog.Title>
@@ -419,14 +420,14 @@ export default function Sidebar(p: SidebarProps) {
                   aria-current={p.page === item.id ? "page" : undefined}
                   onClick={() => setMoreOpen(false)}
                 >
-                  <item.icon size={19} />
+                  <CategoryIcon id={item.id} size={22} />
                   <span>{item.label}</span>
                   <ChevronRight size={16} />
                 </Link>
               ))}
             </nav>
             <div className="mobile-tools" aria-label="页面工具">
-              <button onClick={() => { openAiAfterClose.current = true; setMoreOpen(false); }}><Sparkles size={19}/><span>AI 用量与任务</span><ChevronRight size={16}/></button>
+              {p.aiRunning && <button onClick={() => { openAiAfterClose.current = true; setMoreOpen(false); }}><Sparkles size={19}/><span>AI 用量与任务</span><ChevronRight size={16}/></button>}
               <button onClick={() => { document.getElementById("main-content")?.scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }); setMoreOpen(false); }}><ArrowUp size={19}/><span>回到顶部</span></button>
             </div>
             <div

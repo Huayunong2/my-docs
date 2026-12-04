@@ -378,9 +378,14 @@ export function AppShell() {
   const [aiTaskMounted,setAiTaskMounted]=useState(() => api.rememberedAiTasks().length > 0);
   const [aiTaskOpen,setAiTaskOpen]=useState(false);
   const [runningAiTasks,setRunningAiTasks]=useState(0);
+  const aiTaskReturnFocus = useRef<HTMLElement | null>(null);
   useEffect(()=>{const mount=()=>setAiTaskMounted(true);window.addEventListener("ai-tasks-changed",mount);return()=>window.removeEventListener("ai-tasks-changed",mount);},[]);
   useEffect(() => {
-    const open = () => { setAiTaskMounted(true); setAiTaskOpen(true); };
+    const open = (event: Event) => {
+      aiTaskReturnFocus.current = event instanceof CustomEvent && event.detail instanceof HTMLElement ? event.detail : null;
+      setAiTaskMounted(true);
+      setAiTaskOpen(true);
+    };
     window.addEventListener("ai-tasks-open", open);
     return () => window.removeEventListener("ai-tasks-open", open);
   }, []);
@@ -434,6 +439,7 @@ export function AppShell() {
                 themeMode={themeMode}
                 onChangeThemeMode={changeThemeMode}
                 dueCount={dueCount}
+                aiRunning={runningAiTasks > 0}
               />
             )}
             <main
@@ -446,8 +452,11 @@ export function AppShell() {
                 <Outlet />
               </Suspense>
             </main>
-            <AiTaskLauncher running={runningAiTasks} open={aiTaskOpen} onOpen={() => { setAiTaskMounted(true); setAiTaskOpen((value) => !value); }} />
-            {aiTaskMounted && <Suspense fallback={null}><AiTaskTray open={aiTaskOpen} onOpenChange={setAiTaskOpen} onRunningCountChange={setRunningAiTasks}/></Suspense>}
+            {runningAiTasks > 0 && <AiTaskLauncher running={runningAiTasks} open={aiTaskOpen} onOpen={() => {
+              aiTaskReturnFocus.current = null;
+              setAiTaskOpen((value) => !value);
+            }} />}
+            {aiTaskMounted && <Suspense fallback={null}><AiTaskTray open={aiTaskOpen} onOpenChange={setAiTaskOpen} onRunningCountChange={setRunningAiTasks} returnFocus={aiTaskReturnFocus}/></Suspense>}
             <WorkspaceInteractions pageKey={currentPage} open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
             {paletteOpen && <Suspense fallback={<div className="sr-only" role="status">正在打开快捷搜索…</div>}><CommandPalette returnFocus={paletteReturnFocus} open={paletteOpen} onClose={() => setPaletteOpen(false)} onNavigate={(page) => { navigate(page); setPaletteOpen(false); }} /></Suspense>}
           </div>

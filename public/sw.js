@@ -1,7 +1,11 @@
 /* 每日总结 Service Worker —— 静态资源离线缓存 */
 // 变更静态资源后递增缓存版本，避免已安装的 PWA 长期继续使用旧 bundle。
-const CACHE = "daily-summary-v19";
-const PRECACHE = ["/", "/index.html", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png"];
+const CACHE = "daily-summary-v21";
+const PRECACHE = [
+  "/", "/index.html", "/manifest.webmanifest", "/icon.svg", "/favicon.svg",
+  "/category-icons.svg", "/icon-192.png", "/icon-512.png", "/icon-maskable.png",
+  "/apple-touch-icon.png",
+];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

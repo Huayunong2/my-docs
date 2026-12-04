@@ -15,6 +15,7 @@ pub(crate) mod middleware;
 pub(crate) mod models;
 mod review;
 mod server;
+mod space_icon;
 mod stats;
 
 use std::path::PathBuf;

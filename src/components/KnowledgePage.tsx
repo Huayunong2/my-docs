@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import KnowledgeLibrary, { type LibraryFilter } from "./knowledge/KnowledgeLibrary";
 import ReadingActions from "./workspace/ReadingActions";
 import KnowledgeReader from "./knowledge/KnowledgeReader";
+import { SpaceIcon } from "./knowledge/SpaceIcon";
 import RelatedKnowledgeField, { useRelatedKnowledgeLabels } from "./knowledge/RelatedKnowledgeField";
 import "./knowledge/knowledge.css";
 import { Link } from "@tanstack/react-router";
@@ -2221,8 +2222,9 @@ export default function KnowledgePage({
                   >
                     全部空间
                   </FilterButton>
-                  {visibleProjectCounts.map(
-                    ({ name, count, article_count = 0 }) => (
+                  {visibleProjectCounts.map((space) => {
+                    const { name, count, article_count = 0 } = space;
+                    return (
                       <button
                         key={name}
                         type="button"
@@ -2236,7 +2238,7 @@ export default function KnowledgePage({
                             : "",
                         ].join(" ")}
                       >
-                        <Folder size={12} /> {name}{" "}
+                        <SpaceIcon {...space} size={16} /> {name}{" "}
                         <span className="opacity-60">
                           {count} 个条目
                           {article_count > 0
@@ -2244,8 +2246,8 @@ export default function KnowledgePage({
                             : ""}
                         </span>
                       </button>
-                    ),
-                  )}
+                    );
+                  })}
                   {projectCounts.length > 6 && !normalizedSpaceFilterQuery && (
                     <button
                       type="button"

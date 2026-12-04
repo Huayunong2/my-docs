@@ -239,6 +239,8 @@ struct PortableArchiveInput {
     #[serde(default)]
     knowledge_projects: Vec<String>,
     #[serde(default)]
+    space_icons: BTreeMap<String, String>,
+    #[serde(default)]
     knowledge_sources: Vec<PortableSource>,
     #[serde(default)]
     knowledge_reuse: Vec<PortableReuse>,
@@ -1716,6 +1718,14 @@ impl Database {
             tx.execute("INSERT INTO schema_version(version) VALUES(30)", [])?;
             tx.commit()?;
         }
+        if current < 31 {
+            let tx = self.conn.unchecked_transaction()?;
+            tx.execute_batch(
+                "ALTER TABLE knowledge_projects ADD COLUMN icon TEXT NOT NULL DEFAULT '';
+                 INSERT INTO schema_version(version) VALUES(31);",
+            )?;
+            tx.commit()?;
+        }
         Ok(())
     }
 }
@@ -2285,6 +2295,17 @@ impl PortableArchivePersistence<'_> {
                 .collect::<Result<Vec<_>>>()?;
             rows
         };
+        let space_icons = {
+            let mut statement = self.conn.prepare(
+                "SELECT name, icon FROM knowledge_projects WHERE icon != '' ORDER BY name",
+            )?;
+            let rows = statement
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<Result<BTreeMap<_, _>>>()?;
+            rows
+        };
         let knowledge_sources = {
             let mut stmt=self.conn.prepare("SELECT card_id,article_id,review_id,date,excerpt FROM knowledge_sources ORDER BY card_id,rowid")?;
             let rows = stmt
@@ -2328,6 +2349,7 @@ impl PortableArchivePersistence<'_> {
             "knowledge_cards": knowledge_cards,
             "review_items": review_items,
             "knowledge_projects": knowledge_projects,
+            "space_icons": space_icons,
             "knowledge_sources": knowledge_sources,
             "knowledge_reuse": knowledge_reuse,
         }))
@@ -2344,6 +2366,17 @@ impl PortableArchivePersistence<'_> {
         }
         let archive: PortableArchiveInput = serde_json::from_value(value)?;
         validate_archive(&archive)?;
+        let space_icons = archive
+            .space_icons
+            .iter()
+            .map(|(name, icon)| {
+                normalize_space_name(name)
+                    .zip(crate::space_icon::normalize(icon))
+                    .ok_or_else(|| {
+                        ArchiveImportError::Invalid(crate::space_icon::INVALID_ICON.into())
+                    })
+            })
+            .collect::<std::result::Result<Vec<_>, _>>()?;
         let report = ArchiveImportReport {
             imported_articles: archive.articles.len(),
             imported_reviews: archive.reviews.len(),
@@ -2360,6 +2393,12 @@ impl PortableArchivePersistence<'_> {
             if let Some(name) = normalize_space_name(&project) {
                 ensure_project(&tx, &name, &now)?;
             }
+        }
+        for (name, icon) in space_icons {
+            tx.execute(
+                "UPDATE knowledge_projects SET icon=?1 WHERE name=?2 COLLATE NOCASE",
+                params![icon, name],
+            )?;
         }
 
         for article in archive.articles {
@@ -3270,7 +3309,7 @@ impl KnowledgePersistence<'_> {
                      FROM article_spaces AS aps
                      INNER JOIN articles AS a ON a.id=aps.article_id
                      WHERE aps.space_id=p.id AND a.deleted_at='') AS article_count,
-                    p.kind, p.description, p.status
+                    p.kind, p.description, p.status, p.icon
              FROM knowledge_projects AS p
              {status_filter}
              GROUP BY p.id, p.name, p.kind, p.description, p.status
@@ -3289,6 +3328,7 @@ impl KnowledgePersistence<'_> {
                     kind: row.get(3)?,
                     description: row.get(4)?,
                     status: row.get(5)?,
+                    icon: row.get(6)?,
                 })
             })?
             .collect::<Result<Vec<_>>>()?;
@@ -3458,6 +3498,7 @@ impl KnowledgePersistence<'_> {
         name: &str,
         kind: &str,
         description: &str,
+        icon: Option<&str>,
     ) -> Result<Option<KnowledgeProject>> {
         let Some(name) = normalize_space_name(name) else {
             return Ok(None);
@@ -3467,19 +3508,21 @@ impl KnowledgePersistence<'_> {
         }
         let now = Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
         self.conn.execute(
-            "INSERT INTO knowledge_projects (id, name, kind, description, status, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, 'active', ?5, ?5)
+            "INSERT INTO knowledge_projects (id, name, kind, description, status, created_at, updated_at, icon)
+             VALUES (?1, ?2, ?3, ?4, 'active', ?5, ?5, COALESCE(?6, ''))
              ON CONFLICT(name) DO UPDATE SET
                kind=excluded.kind,
                description=CASE WHEN trim(excluded.description)='' THEN knowledge_projects.description ELSE excluded.description END,
                status='active',
+               icon=COALESCE(?6, knowledge_projects.icon),
                updated_at=excluded.updated_at",
             params![
                 Uuid::new_v4().to_string(),
                 name,
                 kind,
                 description.trim().chars().take(500).collect::<String>(),
-                now
+                now,
+                icon,
             ],
         )?;
         self.list_projects()?
@@ -3506,6 +3549,7 @@ impl KnowledgePersistence<'_> {
         name: &str,
         kind: &str,
         description: &str,
+        icon: Option<&str>,
     ) -> Result<Option<KnowledgeProject>> {
         let Some(current_name) = normalize_space_name(current_name) else {
             return Ok(None);
@@ -3522,21 +3566,34 @@ impl KnowledgePersistence<'_> {
         // JSON column is still read by old exports and clients. Keep both names in
         // sync when a space is renamed so a legacy reader does not show a ghost
         // space after the edit.
-        let legacy_projects: Vec<(String, String)> = self
-            .conn
-            .prepare("SELECT id, projects FROM knowledge_cards")?
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<Result<_>>()?;
         let transaction = self.conn.transaction()?;
+        let previous_name: Option<String> = transaction
+            .query_row(
+                "SELECT name FROM knowledge_projects WHERE name=?1 COLLATE NOCASE",
+                [&current_name],
+                |row| row.get(0),
+            )
+            .optional()?;
         let updated = transaction.execute(
             "UPDATE knowledge_projects
-             SET name=?1, kind=?2, description=?3, updated_at=?4
+             SET name=?1, kind=?2, description=?3, updated_at=?4, icon=COALESCE(?6, icon)
              WHERE name=?5 COLLATE NOCASE",
-            params![name, kind, description, now, current_name],
+            params![name, kind, description, now, current_name, icon],
         )?;
         if updated == 0 {
             return Ok(None);
         }
+        let legacy_projects: Vec<(String, String)> = if previous_name.as_deref()
+            == Some(name.as_str())
+        {
+            Vec::new()
+        } else {
+            let mut statement = transaction.prepare("SELECT id, projects FROM knowledge_cards")?;
+            let rows = statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<Result<_>>()?;
+            rows
+        };
         for (card_id, raw_projects) in legacy_projects {
             let mut projects = parse_json_vec(&raw_projects)?;
             let mut changed = false;
@@ -5185,7 +5242,7 @@ mod migration_tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(version, 30);
+        assert_eq!(version, 31);
     }
 
     #[test]
@@ -5324,7 +5381,7 @@ mod migration_tests {
                 row.get(0)
             })
             .expect("read schema version");
-        assert_eq!(version, 30);
+        assert_eq!(version, 31);
     }
 
     fn v3_knowledge_cards_table() -> &'static str {
@@ -5492,7 +5549,7 @@ mod migration_tests {
                 row.get(0)
             })
             .expect("read schema version");
-        assert_eq!(version, 30);
+        assert_eq!(version, 31);
 
         // 已迁移的库再次 initialize 必须幂等，不报重复列错误
         db.initialize().expect("re-initialize is idempotent");
@@ -5526,7 +5583,7 @@ mod migration_tests {
                 row.get(0)
             })
             .expect("read schema version");
-        assert_eq!(version, 30);
+        assert_eq!(version, 31);
 
         let settings = db.review_settings().expect("default review settings");
         assert_eq!(settings.new_cards_per_day, 20);
@@ -5955,7 +6012,7 @@ mod migration_v5_tests {
                 row.get(0)
             })
             .expect("read schema version");
-        assert_eq!(version, 30);
+        assert_eq!(version, 31);
         db.initialize()
             .expect("re-initialize after v5 is idempotent");
     }
@@ -5989,7 +6046,8 @@ mod wallpaper_removal_migration_tests {
                  INSERT INTO wallpaper_migrations VALUES ('legacy', 1);
                  CREATE TABLE wallpaper_assets (id TEXT PRIMARY KEY, desktop_blob BLOB NOT NULL);
                  INSERT INTO wallpaper_assets VALUES ('legacy', X'010203');
-                 DELETE FROM schema_version WHERE version=30;",
+                 ALTER TABLE knowledge_projects DROP COLUMN icon;
+                 DELETE FROM schema_version WHERE version>=30;",
             )
             .expect("create legacy wallpaper data");
 
@@ -6026,14 +6084,17 @@ mod wallpaper_removal_migration_tests {
                 row.get(0)
             })
             .expect("read schema version");
-        assert_eq!(version, 30);
+        assert_eq!(version, 31);
     }
 }
 
 #[cfg(test)]
 fn complete_workspace_fixture(conn: &Connection) {
-    conn.execute_batch("CREATE TABLE IF NOT EXISTS knowledge_cards(id TEXT PRIMARY KEY);")
-        .unwrap();
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS knowledge_cards(id TEXT PRIMARY KEY);
+         CREATE TABLE IF NOT EXISTS knowledge_projects(id TEXT PRIMARY KEY);",
+    )
+    .unwrap();
     let columns = conn
         .prepare("PRAGMA table_info(knowledge_cards)")
         .unwrap()

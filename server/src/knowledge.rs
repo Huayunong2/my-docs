@@ -946,6 +946,18 @@ fn space_storage_error(error: rusqlite::Error) -> (StatusCode, String) {
     }
 }
 
+fn space_icon(icon: Option<&str>) -> Result<Option<String>, (StatusCode, String)> {
+    icon.map(|value| {
+        crate::space_icon::normalize(value).ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                crate::space_icon::INVALID_ICON.into(),
+            )
+        })
+    })
+    .transpose()
+}
+
 pub(crate) async fn create_project(
     State(db): State<AppState>,
     Json(payload): Json<CreateKnowledgeProjectPayload>,
@@ -961,11 +973,12 @@ pub(crate) async fn create_project(
         ));
     }
     let description = payload.description.as_deref().unwrap_or("");
+    let icon = space_icon(payload.icon.as_deref())?;
     let mut db = db
         .lock()
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     db.knowledge()
-        .create_space(&payload.name, kind, description)
+        .create_space(&payload.name, kind, description, icon.as_deref())
         .map_err(|e| match e {
             rusqlite::Error::InvalidQuery => (StatusCode::BAD_REQUEST, "Invalid space".into()),
             other => (StatusCode::INTERNAL_SERVER_ERROR, other.to_string()),
@@ -988,11 +1001,18 @@ pub(crate) async fn update_space(
             "Space kind must be topic or project".into(),
         ));
     }
+    let icon = space_icon(payload.icon.as_deref())?;
     let mut db = db
         .lock()
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     db.knowledge()
-        .update_space(&space, &payload.name, &payload.kind, &payload.description)
+        .update_space(
+            &space,
+            &payload.name,
+            &payload.kind,
+            &payload.description,
+            icon.as_deref(),
+        )
         .map_err(space_storage_error)?
         .map(Json)
         .ok_or((StatusCode::NOT_FOUND, "Space not found".into()))

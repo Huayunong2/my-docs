@@ -297,6 +297,8 @@ pub(crate) struct KnowledgeProject {
     pub(crate) kind: String,
     pub(crate) description: String,
     pub(crate) status: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) icon: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -655,6 +657,7 @@ pub(crate) struct CreateKnowledgeProjectPayload {
     pub(crate) kind: Option<String>,
     #[serde(default)]
     pub(crate) description: Option<String>,
+    pub(crate) icon: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -669,6 +672,7 @@ pub(crate) struct UpdateKnowledgeSpacePayload {
     pub(crate) kind: String,
     #[serde(default)]
     pub(crate) description: String,
+    pub(crate) icon: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
