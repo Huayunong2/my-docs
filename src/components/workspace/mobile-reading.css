@@ -81,20 +81,6 @@
   #main-content .ft-result-main p { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; font-size: 14px; line-height: 1.75; }
   #main-content :is(.ft-result-meta, .ft-result-tags) { gap: 8px; font-size: 12px; line-height: 1.6; }
 
-  /* Review: one reading flow, then answer and reachable grading. */
-  #main-content .rs-session { max-height: none; overflow: visible; }
-  #main-content .rs-study-content { max-height: none; overflow: visible; flex: 0 0 auto; }
-  #main-content .rs-session-bar { position: sticky; z-index: 2; top: 0; padding: 10px 14px; background: var(--ui-surface-raised); }
-  #main-content :is(.rs-session-bar > span, .rs-question-meta) { font-size: 12px; line-height: 1.6; }
-  #main-content .rs-context-title { font-size: 15px; line-height: 1.65; }
-  #main-content .rs-prompt .markdown-content { font-size: 18px; line-height: 1.85; }
-  #main-content .rs-answer .markdown-content { font-size: 16px; line-height: 1.85; }
-  #main-content :is(.rs-hint p, .rs-evidence blockquote) { font-size: 14px; line-height: 1.75; }
-  #main-content .rs-answer-actions { padding: 16px; }
-  #main-content .rs-grade-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-  #main-content .rs-grade-grid button { min-height: 68px; gap: 6px; padding: 8px 9px; font-size: 16px; }
-  #main-content .rs-grade-grid small { font-size: 12px; }
-
   /* Period recaps: readable previews and a full-height reading surface. */
   #main-content .rp-period-copy h3 { font-size: 16px; line-height: 1.5; }
   #main-content .rp-period-copy > p { font-size: 14px; line-height: 1.75; }
@@ -114,5 +100,4 @@
 @media (max-width: 380px) {
   #main-content :is(.wb-page, .ft-page) { padding-inline: 13px; }
   #main-content .page-surface-today .today-workspace { padding-inline: 13px; }
-  #main-content .rs-grade-grid { gap: 8px; }
 }

@@ -206,9 +206,6 @@
   #main-content .rp-period-copy h3 { font-size: 18px; line-height: 1.55; }
   #main-content .rp-period-copy > p { line-height: 1.9; }
   #main-content .rp-period-footer { border-color: var(--ui-border); }
-  #main-content .rs-layout[data-studying="true"] .rs-sidebar { display: none; }
-  #main-content .rs-answer-actions { position: static; border-radius: 0 0 24px 24px; padding: 18px; }
-  #main-content .rs-grade-grid button { border-radius: var(--ui-radius-field); }
 
   .article-detail-surface.ui-modal-surface { width: 100%; max-height: calc(100dvh - 20px); border-radius: 26px 26px 0 0; }
   .article-detail-header { padding: 18px 20px; }

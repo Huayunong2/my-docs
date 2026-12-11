@@ -669,8 +669,152 @@ async function settingsEdits() {
   });
 }
 
+async function reviewSession() {
+  const fullKnowledgeReadsBeforeReview = requests.filter(
+    (request) => request.path === "/knowledge-cards" && request.method === "GET",
+  ).length;
+  await go("/review");
+  await page.locator(".rs-ready").waitFor();
+  await check("review does not download the full knowledge library on entry", async () => {
+    assert.equal(
+      requests.filter((request) => request.path === "/knowledge-cards" && request.method === "GET").length,
+      fullKnowledgeReadsBeforeReview,
+    );
+  });
+  await check("review does not reveal or grade before starting", async () => {
+    await page.locator("h1").click();
+    await page.keyboard.press("Space");
+    await page.keyboard.press("1");
+    assert.equal(await page.locator(".rs-answer").count(), 0);
+    assert.equal(writes.filter((w) => w.path.endsWith("/grade")).length, 0);
+  });
+  await check("review forecast responds to pointer and keyboard without changing the queue", async () => {
+    const before = writes.length;
+    const reading = page.locator(".rs-forecast-reading");
+    const day = page.getByRole("button", { name: "2026-09-25，5 道待复习" });
+    await day.hover();
+    assert.match(await reading.innerText(), /09\/25\s+5/);
+    await page.getByRole("heading", { name: "今日队列" }).hover();
+    assert.match(await reading.innerText(), /09\/23\s+2/);
+    await day.focus();
+    await page.keyboard.press("Enter");
+    assert.equal(await day.getAttribute("aria-pressed"), "true");
+    await page.getByRole("button", { name: "开始复习", exact: true }).focus();
+    assert.match(await reading.innerText(), /09\/25\s+5/);
+    assert.equal(writes.length, before);
+  });
+  await page.getByRole("button", { name: "开始复习", exact: true }).click();
+  await page.locator(".rs-question").waitFor();
+  await check("pausing restores focus to the queue and preserves the current question", async () => {
+    const prompt = await page.locator(".rs-prompt").innerText();
+    await page.getByRole("button", { name: "暂停本轮", exact: true }).click();
+    await page.waitForFunction(() => document.activeElement?.matches("button.rs-start"));
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => document.activeElement?.matches(".rs-question"));
+    assert.equal(await page.locator(".rs-prompt").innerText(), prompt);
+  });
+  await shot("review-question");
+  await check(
+    "hint and answer are deliberate; rapid rating is locked",
+    async () => {
+      await page.getByRole("button", { name: "给我一点提示" }).click();
+      assert.equal(await page.locator(".rs-hint p").count(), 1);
+      await page.locator(".rs-question").focus();
+      await page.keyboard.press("Space");
+      await page.locator(".rs-answer").waitFor();
+      await page.locator(".rs-evidence summary").click();
+      await page.getByRole("button", { name: cards[1].title }).waitFor();
+      assert(requests.some((request) => request.path === "/knowledge-cards/labels" && request.q.includes("id=demo-2")));
+      await page.waitForTimeout(100);
+      await shot("review-answer");
+      const before = writes.filter((w) => w.path.endsWith("/grade")).length;
+      await page.keyboard.press("3");
+      await page.keyboard.press("3");
+      await page.waitForTimeout(200);
+      assert.equal(
+        writes.filter((w) => w.path.endsWith("/grade")).length,
+        before + 1,
+      );
+      assert.equal(queue.length, 2);
+    },
+  );
+  await page.getByRole("button", { name: "显示答案", exact: true }).click();
+  await page.locator(".rs-evidence summary").click();
+  failLabelLookup = true;
+  await page.getByRole("button", { name: "编辑知识条目", exact: true }).click();
+  await page.getByText(/无法加载知识条目编辑信息/).waitFor();
+  assert.equal(await page.getByRole("textbox", { name: "知识标题", exact: true }).count(), 0);
+  await page.getByRole("button", { name: "编辑知识条目", exact: true }).click();
+  await page.getByRole("textbox", { name: "知识标题", exact: true }).waitFor();
+  assert(requests.some((request) => request.path === "/knowledge-cards/labels" && request.q === "?all=true"));
+  await check(
+    "review shortcuts ignore text entry inside the editor",
+    async () => {
+      const before = writes.filter((w) => w.path.endsWith("/grade")).length;
+      await page
+        .getByRole("textbox", { name: "知识标题", exact: true })
+        .fill("1 2 3 4 输入不评分");
+      await page.keyboard.press("1");
+      await page.keyboard.press("Space");
+      assert.equal(
+        writes.filter((w) => w.path.endsWith("/grade")).length,
+        before,
+      );
+      await page.getByRole("button", { name: "取消", exact: true }).click();
+      await page.getByRole("button", { name: "放弃修改", exact: true }).click();
+      await page.waitForFunction(() =>
+        document.activeElement?.matches(".rs-evidence button") &&
+        document.activeElement.textContent?.includes("编辑知识条目") &&
+        !document.querySelector(".app-shell")?.hasAttribute("aria-hidden"),
+      );
+    },
+  );
+  await check("failed rating keeps the answer and queue", async () => {
+    failGrade = true;
+    await page.locator(".rs-grade-grid [data-grade=good]").click();
+    await page.getByText(/评分失败，请重试/).waitFor();
+    await page.getByRole("heading", { name: "参考答案", exact: true }).waitFor();
+    assert.equal(queue.length, 2);
+    failGrade = false;
+    await page.locator(".rs-grade-grid [data-grade=again]").click();
+    await page.locator(".rs-answer").waitFor({ state: "detached" });
+    assert.equal(queue.length, 2);
+  });
+}
+
+async function mobileReviewSession() {
+  await check(
+    "long review answers keep rating controls visible on mobile",
+    async () => {
+      const previousAnswer = queue[0].answer;
+      queue[0].answer += "\n\n" + "复习长答案时保留四个评分选项。\n\n".repeat(80) + "答案末尾";
+      try {
+        for (const [width, height] of [[320, 568], [390, 844]]) {
+          await page.setViewportSize({ width, height });
+          await go("/review");
+          await page.getByRole("button", { name: "开始复习", exact: true }).click();
+          await page.getByRole("button", { name: "显示答案", exact: true }).click();
+          await page.waitForFunction(() => document.activeElement?.id === "review-answer-title");
+          const reading = page.locator(".rs-study-content");
+          await reading.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+          assert(await reading.evaluate((element) => element.scrollTop > 0));
+          const rect = await page.locator(".rs-grade-grid").boundingBox();
+          const nav = await page.locator(".shell-mobile-nav").boundingBox();
+          assert(rect && nav && rect.x >= 0 && rect.x + rect.width <= width && rect.y + rect.height <= nav.y, JSON.stringify({ rect, nav }));
+          await shot(width === 320 ? "review-answer-mobile-320" : "review-answer-mobile");
+        }
+      } finally {
+        queue[0].answer = previousAnswer;
+      }
+    },
+  );
+}
+
 try {
-  if (process.env.KNOWLEDGE_SETTINGS_ONLY === "1") {
+  if (process.env.KNOWLEDGE_REVIEW_ONLY === "1") {
+    await reviewSession();
+    await mobileReviewSession();
+  } else if (process.env.KNOWLEDGE_SETTINGS_ONLY === "1") {
     await settingsEdits();
   } else {
   for (const [route, selector, name] of [
@@ -738,88 +882,7 @@ try {
       ),
     );
   });
-  const fullKnowledgeReadsBeforeReview = requests.filter(
-    (request) => request.path === "/knowledge-cards" && request.method === "GET",
-  ).length;
-  await go("/review");
-  await page.locator(".rs-ready").waitFor();
-  await check("review does not download the full knowledge library on entry", async () => {
-    assert.equal(
-      requests.filter((request) => request.path === "/knowledge-cards" && request.method === "GET").length,
-      fullKnowledgeReadsBeforeReview,
-    );
-  });
-  await check("review does not reveal or grade before starting", async () => {
-    await page.locator("h1").click();
-    await page.keyboard.press("Space");
-    await page.keyboard.press("1");
-    assert.equal(await page.locator(".rs-answer").count(), 0);
-    assert.equal(writes.filter((w) => w.path.endsWith("/grade")).length, 0);
-  });
-  await page.getByRole("button", { name: "开始复习", exact: true }).click();
-  await page.locator(".rs-question").waitFor();
-  await shot("review-question");
-  await check(
-    "hint and answer are deliberate; rapid rating is locked",
-    async () => {
-      await page.getByRole("button", { name: "给我一点提示" }).click();
-      assert.equal(await page.locator(".rs-hint p").count(), 1);
-      await page.locator(".rs-question").focus();
-      await page.keyboard.press("Space");
-      await page.locator(".rs-answer").waitFor();
-      await page.locator(".rs-evidence summary").click();
-      await page.getByRole("button", { name: cards[1].title }).waitFor();
-      assert(requests.some((request) => request.path === "/knowledge-cards/labels" && request.q.includes("id=demo-2")));
-      await page.waitForTimeout(100);
-      await shot("review-answer");
-      const before = writes.filter((w) => w.path.endsWith("/grade")).length;
-      await page.keyboard.press("3");
-      await page.keyboard.press("3");
-      await page.waitForTimeout(200);
-      assert.equal(
-        writes.filter((w) => w.path.endsWith("/grade")).length,
-        before + 1,
-      );
-      assert.equal(queue.length, 2);
-    },
-  );
-  await page.getByRole("button", { name: "显示答案", exact: true }).click();
-  await page.locator(".rs-evidence summary").click();
-  failLabelLookup = true;
-  await page.getByRole("button", { name: "编辑知识条目", exact: true }).click();
-  await page.getByText(/无法加载知识条目编辑信息/).waitFor();
-  assert.equal(await page.getByRole("textbox", { name: "知识标题", exact: true }).count(), 0);
-  await page.getByRole("button", { name: "编辑知识条目", exact: true }).click();
-  await page.getByRole("textbox", { name: "知识标题", exact: true }).waitFor();
-  assert(requests.some((request) => request.path === "/knowledge-cards/labels" && request.q === "?all=true"));
-  await check(
-    "review shortcuts ignore text entry inside the editor",
-    async () => {
-      const before = writes.filter((w) => w.path.endsWith("/grade")).length;
-      await page
-        .getByRole("textbox", { name: "知识标题", exact: true })
-        .fill("1 2 3 4 输入不评分");
-      await page.keyboard.press("1");
-      await page.keyboard.press("Space");
-      assert.equal(
-        writes.filter((w) => w.path.endsWith("/grade")).length,
-        before,
-      );
-      await page.getByRole("button", { name: "取消", exact: true }).click();
-      await page.getByRole("button", { name: "放弃修改", exact: true }).click();
-    },
-  );
-  await check("failed rating keeps the answer and queue", async () => {
-    failGrade = true;
-    await page.locator(".rs-grade-grid [data-grade=good]").click();
-    await page.waitForTimeout(180);
-    assert.equal(await page.locator(".rs-answer").count(), 1);
-    assert.equal(queue.length, 2);
-    failGrade = false;
-    await page.locator(".rs-grade-grid [data-grade=again]").click();
-    await page.waitForTimeout(200);
-    assert.equal(queue.length, 2);
-  });
+  await reviewSession();
   await go("/reviews");
   await page.locator(".rp-period").first().waitFor();
   await check(
@@ -916,18 +979,7 @@ try {
     await page.getByRole("button", { name: "导入 1 个有效草稿" }).click();
     await page.locator(".ki-dialog").waitFor({ state: "detached" });
   });
-  await check(
-    "long review answers keep rating controls visible on mobile",
-    async () => {
-      await page.setViewportSize({ width: 390, height: 844 });
-      await go("/review");
-      await page.getByRole("button", { name: "开始复习", exact: true }).click();
-      await page.getByRole("button", { name: "显示答案", exact: true }).click();
-      const rect = await page.locator(".rs-grade-grid").boundingBox();
-      assert(rect.y + rect.height < 790, JSON.stringify(rect));
-      await shot("review-answer-mobile");
-    },
-  );
+  await mobileReviewSession();
   await check(
     "the selected mobile settings category remains in view",
     async () => {

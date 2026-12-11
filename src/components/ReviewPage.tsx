@@ -1,11 +1,8 @@
-import { Input, Textarea } from "./ui/reading-surface";
+import { Field, Textarea } from "./ui/reading-surface";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { motion } from "framer-motion";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  BarChart3,
-  BookMarked,
   Brain,
   CalendarClock,
   CheckCircle2,
@@ -14,53 +11,35 @@ import {
   Link2,
   PencilLine,
   X,
-  ArrowRight,
   ArrowLeft,
   HelpCircle,
   RotateCcw,
+  Ellipsis,
+  ChevronDown,
 } from "lucide-react";
-import type { LucideIcon } from "lucide-react";
 import * as api from "../lib/api";
 import type { KnowledgeCard, ReviewCard, ReviewGrade } from "../lib/api";
 import { cardTypeLabels } from "../lib/cardLabels";
 import type { Page } from "../App";
 import MarkdownContent from "./MarkdownContent";
-import { InlineError, LoadingState, useConfirmDialog } from "./ui/Feedback";
+import { InlineError, useConfirmDialog } from "./ui/Feedback";
+import { Button, IconButton } from "./ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
 import WorkspaceHeader from "./workspace/WorkspaceHeader";
 import { isKnowledgeShortcut } from "../lib/knowledgePresentation";
 import { writeSessionStorage } from "../lib/storage";
 import { toast } from "sonner";
+import ReviewOverview from "./reviews/ReviewOverview";
+import "./reviews/review-session.css";
 
 const gradeOptions: Array<{
   grade: ReviewGrade;
   label: string;
-  hint: string;
-  className: string;
 }> = [
-  {
-    grade: "again",
-    label: "忘记",
-    hint: "1 · 当天重来",
-    className: "ui-status-danger",
-  },
-  {
-    grade: "hard",
-    label: "困难",
-    hint: "2 · 短间隔",
-    className: "ui-status-warning",
-  },
-  {
-    grade: "good",
-    label: "记得",
-    hint: "3 · 正常间隔",
-    className: "ui-status-success",
-  },
-  {
-    grade: "easy",
-    label: "轻松",
-    hint: "4 · 长间隔",
-    className: "ui-status-info",
-  },
+  { grade: "again", label: "忘记" },
+  { grade: "hard", label: "困难" },
+  { grade: "good", label: "记得" },
+  { grade: "easy", label: "轻松" },
 ];
 
 const reviewItemTypeLabels: Record<string, string> = {
@@ -98,6 +77,11 @@ export default function ReviewPage({
   const discardLock = useRef(false);
   const { confirm, dialog } = useConfirmDialog();
   const questionRef = useRef<HTMLDivElement>(null);
+  const studyRef = useRef<HTMLDivElement>(null);
+  const answerRef = useRef<HTMLHeadingElement>(null);
+  const startRef = useRef<HTMLButtonElement>(null);
+  const completionRef = useRef<HTMLHeadingElement>(null);
+  const resumeFocus = useRef(false);
   const [cards, setCards] = useState<ReviewCard[]>([]);
   const [stats, setStats] = useState<api.DueReviewStats | null>(null);
   const [reviewStats, setReviewStats] =
@@ -107,6 +91,8 @@ export default function ReviewPage({
   const [loading, setLoading] = useState(true);
   const [grading, setGrading] = useState(false);
   const [error, setError] = useState("");
+  const [gradeError, setGradeError] = useState("");
+  const [editError, setEditError] = useState("");
   const [editing, setEditing] = useState<KnowledgeCard | null>(null);
   const [editLabelIndex, setEditLabelIndex] = useState<api.KnowledgeCardLabel[] | null>(null);
   const [editorLoading, setEditorLoading] = useState(false);
@@ -139,6 +125,7 @@ export default function ReviewPage({
       setReviewStats(statsRes);
       setIndex(0);
       setRevealed(false);
+      setGradeError("");
       setBatchComplete(false);
       setBatchRemaining(0);
     } catch (e) {
@@ -194,7 +181,7 @@ export default function ReviewPage({
       editorLoadToken.current += 1;
       setEditorLoading(false);
       setGrading(true);
-      setError("");
+      setGradeError("");
       try {
         const updated = await api.gradeReviewCard(current.id, value);
         setSessionRatings((count) => count + 1);
@@ -221,7 +208,7 @@ export default function ReviewPage({
               void load();
             }
           }
-          toast.success("已记录，继续下一张");
+          toast.success("已记录评分");
         }
         setRevealed(false);
         setStats((s) =>
@@ -252,7 +239,7 @@ export default function ReviewPage({
             : s,
         );
       } catch (e) {
-        setError(api.getErrorMessage(e));
+        setGradeError(api.getErrorMessage(e));
       } finally {
         gradeLock.current = false;
         setGrading(false);
@@ -288,7 +275,7 @@ export default function ReviewPage({
       if (!revealed) {
         if (
           (e.key === " " || e.key === "Enter") &&
-          !(e.target instanceof Element && e.target.closest("button, a"))
+          !(e.target instanceof Element && e.target.closest("button, a, summary"))
         ) {
           e.preventDefault();
           setRevealed(true);
@@ -309,12 +296,32 @@ export default function ReviewPage({
   }, [current, grade, loading, revealed, sessionStarted, editing, grading]);
 
   useEffect(() => {
-    if (sessionStarted && current) {
+    if (sessionStarted && current && !loading && !revealed) {
       setShowHint(false);
-      questionRef.current?.parentElement?.scrollTo({ top: 0 });
+      studyRef.current?.scrollTo({ top: 0 });
       questionRef.current?.focus({ preventScroll: true });
     }
-  }, [current?.id, sessionStarted]);
+  }, [current?.id, sessionStarted, loading, revealed]);
+
+  useEffect(() => {
+    const answer = answerRef.current;
+    const study = studyRef.current;
+    if (revealed && !loading && answer && study) {
+      answer.focus({ preventScroll: true });
+      const top = answer.getBoundingClientRect().top - study.getBoundingClientRect().top;
+      // Keep the question in view when there is also room for the start of the answer.
+      if (top < 0 || study.clientHeight - top < Math.min(160, study.clientHeight / 2)) {
+        study.scrollTop += top - 16;
+      }
+    }
+  }, [revealed, loading]);
+
+  useEffect(() => {
+    if (!sessionStarted && resumeFocus.current && startRef.current) {
+      startRef.current.focus({ preventScroll: true });
+      resumeFocus.current = false;
+    }
+  }, [sessionStarted]);
 
   const openSource = () => {
     if (!current) return;
@@ -343,6 +350,7 @@ export default function ReviewPage({
           requestId !== editorLoadToken.current ||
           currentCardIdRef.current !== cardId
         ) return;
+        setEditError("");
         setEditLabelIndex(labels);
         setEditing(card);
         setEditTitle(card.title);
@@ -388,7 +396,7 @@ export default function ReviewPage({
   const saveEdit = async () => {
     if (!editing) return;
     setSavingEdit(true);
-    setError("");
+    setEditError("");
     try {
       await api.updateKnowledgeCard(editing.id, {
         title: editTitle.trim(),
@@ -403,9 +411,9 @@ export default function ReviewPage({
       setEditLabelIndex(null);
       // 编辑知识正文可能让当前复习题变为 stale；重新取队列，避免继续操作已失效的投影。
       await load();
-      toast.success("卡片已更新");
+      toast.success("知识条目已更新");
     } catch (e) {
-      setError(api.getErrorMessage(e));
+      setEditError(api.getErrorMessage(e));
     } finally {
       setSavingEdit(false);
     }
@@ -417,6 +425,12 @@ export default function ReviewPage({
     !batchComplete &&
     stats !== null &&
     cards.length === 0;
+
+  useEffect(() => {
+    if (sessionStarted && (finished || batchComplete) && !loading) {
+      completionRef.current?.focus({ preventScroll: true });
+    }
+  }, [batchComplete, finished, loading, sessionStarted]);
 
   const closeEditor = async () => {
     if (!editing || savingEdit || discardLock.current) return;
@@ -438,7 +452,7 @@ export default function ReviewPage({
       try {
         const leave = await confirm({
           title: "放弃知识条目的修改？",
-          message: "当前标题或正文的修改尚未保存。",
+          message: "还有修改未保存。",
           confirmText: "放弃修改",
         });
         if (!leave) return;
@@ -450,338 +464,194 @@ export default function ReviewPage({
     setEditLabelIndex(null);
   };
 
+  const studying = sessionStarted && current && !loading && !batchComplete;
+  const queueMenu = (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button className="rs-queue-menu" aria-label="复习操作">
+          <Ellipsis size={18} aria-hidden="true" />
+          <span>复习操作</span>
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="rs-queue-menu-content">
+        <DropdownMenuItem
+          onSelect={() => {
+            writeSessionStorage("daily-summary-settings-tab", "review");
+            onNavigate("settings");
+          }}
+        >
+          <CalendarClock aria-hidden="true" /> 复习计划
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => void load()} disabled={grading || loading}>
+          <RotateCcw aria-hidden="true" /> 刷新队列
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
   return (
-    <div className="wb-page rs-page">
-      <WorkspaceHeader
-        icon={Brain}
-        title="复习"
-        actions={
-          <>
-            <button
-              type="button"
-              className="ui-button-ghost"
-              onClick={() => {
-                writeSessionStorage("daily-summary-settings-tab", "review");
-                onNavigate("settings");
-              }}
-            >
-              <CalendarClock size={15} />
-              复习计划
-            </button>
-            <button
-              type="button"
-              className="ui-button-secondary"
-              onClick={() => void load()}
-              disabled={grading || loading}
-            >
-              <RotateCcw size={15} />
-              刷新队列
-            </button>
-          </>
-        }
-      />
-      {error && (
-        <div className="rs-error">
-          <InlineError message={error} onRetry={load} />
+    <div className="wb-page rs-page" data-studying={Boolean(studying)}>
+      {!studying && (
+        <div className="rs-page-header">
+          <WorkspaceHeader icon={Brain} title="记忆复习" />
+          {queueMenu}
         </div>
       )}
-      <div className="rs-layout" data-studying={sessionStarted && !!current}>
-        <section className="rs-main">
-          {loading ? (
-            <LoadingState label="读取今日复习队列…" rows={3} />
-          ) : batchComplete ? (
-            <ReviewBatchComplete
-              remaining={batchRemaining}
-              onContinue={() => {
-                setSessionStarted(true);
-                void load();
-              }}
-              onNavigate={onNavigate}
-            />
-          ) : finished ? (
-            <ReviewEmptyState
-              stats={stats}
-              reviewStats={reviewStats}
-              onNavigate={onNavigate}
-            />
-          ) : current && !sessionStarted ? (
-            <div className="wb-panel rs-ready">
-              <div className="wb-eyebrow">今日复习</div>
-              <h2>给记忆一次主动回想。</h2>
-              <p className="rs-ready-copy">
-                一次只专注一道题。先尝试回忆，再打开答案，按真实记忆程度评分。
-              </p>
-              <div className="rs-due-count">
-                <strong>{stats?.due ?? cards.length}</strong>
-                <span>道题可以开始</span>
-              </div>
-              <div className="rs-queue-details">
-                {typeof stats?.due_reviews === "number" && (
-                  <span>
-                    到期复习 <b>{stats.due_reviews}</b>
-                  </span>
-                )}
-                {typeof stats?.new_cards === "number" && (
-                  <span>
-                    可加入新题 <b>{stats.new_cards}</b>
-                  </span>
-                )}
-                <span>
-                  本批 <b>{cards.length}</b> 道
-                </span>
-              </div>
-              <button
-                type="button"
-                className="ui-button-primary rs-start"
-                onClick={() => setSessionStarted(true)}
+      <div className="rs-main">
+        {studying ? (
+          <div className="rs-session">
+            <header className="rs-session-bar">
+              <h1 className="sr-only">记忆复习</h1>
+              <Button
+                variant="ghost"
+                className="rs-pause"
+                disabled={grading}
+                onClick={() => {
+                  resumeFocus.current = true;
+                  setSessionStarted(false);
+                  setRevealed(false);
+                  setGradeError("");
+                }}
               >
-                {sessionRatings ? "继续复习" : "开始复习"}
-                <ArrowRight size={17} />
-              </button>
-              <div className="rs-method">
-                <span>
-                  <b>01</b>回想问题
-                </span>
-                <span>
-                  <b>02</b>核对答案
-                </span>
-                <span>
-                  <b>03</b>记录记忆程度
-                </span>
-              </div>
-            </div>
-          ) : current ? (
-            <div className="wb-panel rs-session">
-              <div className="rs-session-bar">
-                <button
-                  type="button"
-                  className="ui-button-ghost"
-                  disabled={grading}
-                  onClick={() => {
-                    setSessionStarted(false);
-                    setRevealed(false);
-                  }}
-                >
-                  <ArrowLeft size={15} />
-                  暂停本轮
-                </button>
-                <span role="status">
-                  本轮评分 {sessionRatings} 次 · 剩余 {cards.length} 题
-                </span>
-              </div>
-              <div className="rs-study-content">
-                <div className="rs-question" ref={questionRef} tabIndex={-1}>
-                  <div className="rs-question-meta">
-                    <span>
-                      {reviewItemTypeLabels[current.item_type] ||
-                        current.item_type}
-                    </span>
-                    <span>{cardTypeLabels[current.card_type]}</span>
-                    {current.review_count ? (
-                      <span>已复习 {current.review_count} 次</span>
-                    ) : (
-                      <span>首次回忆</span>
-                    )}
-                  </div>
-                  <p className="rs-context-title">{current.title}</p>
-                  <div className="wb-eyebrow">尝试回答</div>
-                  <div className="rs-prompt">
-                    <MarkdownContent content={current.prompt} />
-                  </div>
-                  {current.hint && !revealed && (
-                    <div className="rs-hint">
-                      <button
-                        type="button"
-                        className="ui-button-ghost"
-                        aria-expanded={showHint}
-                        onClick={() => setShowHint((value) => !value)}
-                      >
-                        <HelpCircle size={15} />
-                        {showHint ? "收起提示" : "给我一点提示"}
-                      </button>
-                      {showHint && <p>{current.hint}</p>}
-                    </div>
-                  )}
+                <ArrowLeft size={16} aria-hidden="true" /> 暂停本轮
+              </Button>
+              <p className="rs-session-progress" role="status">
+                <span>本轮已评分 <b>{sessionRatings}</b> 次</span>
+                <span>剩余 <b>{cards.length}</b> 道</span>
+              </p>
+              {queueMenu}
+            </header>
+
+            <div ref={studyRef} className="rs-study-content" role="region" aria-label="复习题与答案" tabIndex={0}>
+              {error && <InlineError message={`队列刷新失败，仍可查看上次读取的题目。 ${error}`} onRetry={load} />}
+              <div className="rs-question" key={current.id} ref={questionRef} tabIndex={-1}>
+                <div className="rs-question-meta">
+                  <span>{reviewItemTypeLabels[current.item_type] || current.item_type}</span>
+                  <span>{cardTypeLabels[current.card_type]}</span>
+                  <span>{current.review_count ? `已复习 ${current.review_count} 次` : "首次复习"}</span>
                 </div>
-                {revealed && (
-                  <section className="rs-answer" aria-label="参考答案">
-                    <div className="rs-answer-label">
-                      <CheckCircle2 size={15} />
-                      参考答案
-                    </div>
-                    <MarkdownContent content={current.answer} />
-                    <details className="rs-evidence">
-                      <summary>
-                        <Link2 size={14} />
-                        来源与关联知识
-                      </summary>
-                      {current.source_excerpt && (
-                        <blockquote>{current.source_excerpt}</blockquote>
-                      )}
-                      <div className="wb-inline-actions">
-                        {(current.source_date || current.source_review_id) && (
-                          <button
-                            type="button"
-                            className="ui-button-ghost"
-                            onClick={openSource}
-                          >
-                            <ExternalLink size={14} />
-                            查看来源
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          className="ui-button-ghost"
-                          onClick={openEdit}
-                          disabled={editorLoading}
-                        >
-                          <PencilLine size={14} />
-                          {editorLoading ? "读取中…" : "编辑知识条目"}
-                        </button>
-                        {relatedLabelsQuery.isError && (
-                          <InlineError
-                            message={`关联知识暂时无法加载：${api.getErrorMessage(relatedLabelsQuery.error)}`}
-                            onRetry={() => void relatedLabelsQuery.refetch()}
-                          />
-                        )}
-                        {relatedCards.map((related) => (
-                          <button
-                            key={related.id}
-                            type="button"
-                            className="ui-button-ghost"
-                            onClick={() => onOpenKnowledgeCard(related.id)}
-                          >
-                            {related.title}
-                          </button>
-                        ))}
-                      </div>
-                    </details>
-                  </section>
+                <h2 className="rs-context-title">{current.title}</h2>
+                <div className="rs-prompt">
+                  <MarkdownContent content={current.prompt} />
+                </div>
+                {current.hint && !revealed && (
+                  <div className="rs-hint">
+                    <Button
+                      variant="ghost"
+                      aria-expanded={showHint}
+                      aria-controls={showHint ? "review-question-hint" : undefined}
+                      onClick={() => setShowHint((value) => !value)}
+                    >
+                      <HelpCircle size={15} aria-hidden="true" />
+                      {showHint ? "收起提示" : "给我一点提示"}
+                    </Button>
+                    {showHint && <p id="review-question-hint">{current.hint}</p>}
+                  </div>
                 )}
               </div>
-              <footer className="rs-answer-actions">
-                {!revealed ? (
-                  <>
-                    <p>先在心中回答，再查看答案。</p>
-                    <button
-                      type="button"
-                      className="ui-button-primary"
-                      onClick={() => setRevealed(true)}
-                    >
-                      <Eye size={16} />
-                      显示答案<kbd aria-hidden="true">Space</kbd>
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <div className="rs-grade-heading">
-                      <span>这次记得怎么样？</span>
-                      <span>
-                        {grading
-                          ? "正在记录…"
-                          : gradePreviewQuery.isFetching
-                            ? "正在读取下次复习安排…"
-                            : gradePreviewQuery.isError
-                              ? "暂时无法预览间隔，仍可评分"
-                              : "下次复习时间由服务端计算"}
-                      </span>
-                    </div>
-                    <div className="rs-grade-grid">
-                      {gradeOptions.map((option, i) => (
-                        <button
-                          type="button"
-                          key={option.grade}
-                          data-grade={option.grade}
-                          disabled={grading}
-                          onClick={() => void grade(option.grade)}
-                        >
-                          <span>
-                            <kbd>{i + 1}</kbd>
-                            {option.label}
-                          </span>
-                          <small>
-                            {formatReviewPreview(
-                              gradePreviews.get(option.grade),
-                            ) || "间隔待返回"}
-                          </small>
-                        </button>
+
+              {revealed && (
+                <section className="rs-answer" aria-labelledby="review-answer-title">
+                  <h3 id="review-answer-title" className="rs-answer-label" ref={answerRef} tabIndex={-1}>
+                    <CheckCircle2 size={17} aria-hidden="true" /> 参考答案
+                  </h3>
+                  <MarkdownContent content={current.answer} />
+                  <details className="rs-evidence">
+                    <summary>
+                      <Link2 size={16} aria-hidden="true" />
+                      来源与关联知识
+                      <ChevronDown size={16} aria-hidden="true" />
+                    </summary>
+                    {current.source_excerpt && <blockquote>{current.source_excerpt}</blockquote>}
+                    <div className="wb-inline-actions">
+                      {(current.source_date || current.source_review_id) && (
+                        <Button variant="ghost" onClick={openSource}>
+                          <ExternalLink size={15} aria-hidden="true" /> 查看来源
+                        </Button>
+                      )}
+                      <Button variant="ghost" onClick={openEdit} loading={editorLoading}>
+                        {!editorLoading && <PencilLine size={15} aria-hidden="true" />}
+                        {editorLoading ? "读取中…" : "编辑知识条目"}
+                      </Button>
+                      {relatedLabelsQuery.isError && (
+                        <InlineError
+                          message={`关联知识暂时无法加载：${api.getErrorMessage(relatedLabelsQuery.error)}`}
+                          onRetry={() => void relatedLabelsQuery.refetch()}
+                        />
+                      )}
+                      {relatedCards.map((related) => (
+                        <Button key={related.id} variant="ghost" onClick={() => onOpenKnowledgeCard(related.id)}>
+                          {related.title}
+                        </Button>
                       ))}
                     </div>
-                  </>
-                )}
-              </footer>
+                  </details>
+                </section>
+              )}
             </div>
-          ) : !error ? (
-            <div className="wb-panel wb-empty">
-              <Brain size={30} />
-              <h2>暂时没有可用的复习题</h2>
-              <button
-                type="button"
-                className="ui-button-secondary"
-                onClick={() => void load()}
-              >
-                重新读取队列
-              </button>
-            </div>
-          ) : null}
-        </section>
-        <aside className="rs-sidebar">
-          <section className="wb-panel rs-today">
-            <h3>今天的积累</h3>
-            <div>
-              <strong>{stats?.reviewed_today ?? "—"}</strong>
-              <span>次复习已记录</span>
-            </div>
-            <p>知识条目 {stats?.total_confirmed ?? "—"} 个已沉淀</p>
-          </section>
-          <section className="wb-panel rs-schedule">
-            <div className="rs-aside-title">
-              <h3>接下来 7 天</h3>
-              <CalendarClock size={15} />
-            </div>
-            {reviewStats?.upcoming.length ? (
-              <>
-                <div className="rs-days">
-                  {reviewStats.upcoming.slice(0, 7).map((day) => (
-                    <div
-                      key={day.date}
-                      title={`${day.date} · ${day.count} 道题`}
-                    >
-                      <span>{day.count}</span>
-                      <i
-                        style={{
-                          height: `${Math.max(3, (day.count / Math.max(1, ...reviewStats.upcoming.map((item) => item.count))) * 60)}px`,
-                        }}
-                      />
-                      <time dateTime={day.date}>
-                        {day.date.slice(5).replace("-", "/")}
-                      </time>
-                    </div>
-                  ))}
-                </div>
-                <p className="wb-muted">
-                  按当前服务端安排展示，评分后可能变化。
-                </p>
-              </>
-            ) : (
-              <p className="wb-muted">暂无未来复习安排。</p>
-            )}
-          </section>
-          <section className="rs-guide">
-            <h3>复习题不等于知识正文</h3>
-            <p>
-              知识条目用来查阅和维护，复习题用来主动回忆。新知识需要创建复习题后才会进入队列。
-            </p>
-            <button
-              type="button"
-              className="ui-button-ghost"
-              onClick={() => onNavigate("knowledge")}
-            >
-              管理知识与复习题
-              <ArrowRight size={14} />
-            </button>
-          </section>
-        </aside>
+
+            <footer className="rs-answer-actions" data-revealed={revealed}>
+              {!revealed ? (
+                <>
+                  <p className="rs-reveal-instruction">先回想，再核对答案。</p>
+                  <Button variant="primary" className="rs-reveal" aria-keyshortcuts="Space Enter" onClick={() => setRevealed(true)}>
+                    <Eye size={17} aria-hidden="true" /> 显示答案 <kbd aria-hidden="true">Space</kbd>
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <div className="rs-grade-heading">
+                    <h2 id="review-grade-title">这次记得怎么样？</h2>
+                    <span role="status">
+                      {grading
+                        ? "正在记录…"
+                        : gradePreviewQuery.isFetching
+                          ? "读取下次复习时间…"
+                          : gradePreviewQuery.isError
+                            ? "间隔暂不可用，仍可评分"
+                            : "下次复习"}
+                    </span>
+                  </div>
+                  {gradeError && <InlineError message={`评分失败，请重试。${gradeError}`} />}
+                  <div className="rs-grade-grid" role="group" aria-labelledby="review-grade-title" aria-busy={grading}>
+                    {gradeOptions.map((option, i) => (
+                      <Button
+                        key={option.grade}
+                        data-grade={option.grade}
+                        disabled={grading}
+                        aria-keyshortcuts={String(i + 1)}
+                        onClick={() => void grade(option.grade)}
+                      >
+                        <span>{option.label}</span>
+                        <kbd aria-hidden="true">{i + 1}</kbd>
+                        <small>{formatReviewPreview(gradePreviews.get(option.grade)) || "—"}</small>
+                      </Button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </footer>
+          </div>
+        ) : (
+          <ReviewOverview
+            stats={stats}
+            reviewStats={reviewStats}
+            loading={loading}
+            error={error}
+            batchRemaining={batchComplete ? batchRemaining : 0}
+            cardCount={cards.length}
+            sessionRatings={sessionRatings}
+            startRef={startRef}
+            completionRef={completionRef}
+            onRefresh={load}
+            onStart={() => setSessionStarted(true)}
+            onContinue={() => {
+              setSessionStarted(true);
+              void load();
+            }}
+            onNavigate={onNavigate}
+          />
+        )}
       </div>
       <Dialog.Root
         open={!!editing}
@@ -793,265 +663,52 @@ export default function ReviewPage({
           <Dialog.Overlay className="ui-overlay fixed inset-0 z-50 data-[state=open]:animate-fade-in" />
           {editing && (
             <Dialog.Content
-              asChild
+              className="wb-modal rs-edit-dialog ui-modal-surface fixed inset-x-3 bottom-3 z-50 outline-hidden data-[state=open]:animate-fade-in sm:left-1/2 sm:right-auto sm:top-1/2 sm:bottom-auto sm:w-[calc(100%-1.5rem)] sm:-translate-x-1/2 sm:-translate-y-1/2"
               onCloseAutoFocus={(event) => {
-                event.preventDefault();
-                editingTriggerRef.current?.focus();
+                const trigger = editingTriggerRef.current;
+                if (trigger?.isConnected && !trigger.disabled) {
+                  event.preventDefault();
+                  trigger.focus({ preventScroll: true });
+                }
               }}
             >
-              <motion.div
-                initial={{ y: 16, opacity: 0 }}
-                animate={{ y: 0, opacity: 1 }}
-                transition={{ duration: 0.15 }}
-                className="wb-modal rs-edit-dialog ui-modal-surface fixed inset-x-3 bottom-3 z-50 max-w-md p-4 outline-hidden sm:left-1/2 sm:right-auto sm:top-1/2 sm:bottom-auto sm:w-[calc(100%-1.5rem)] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:p-5"
-              >
-                <div className="mb-3 flex items-center justify-between">
-                  <Dialog.Title className="text-sm font-bold text-[var(--ui-text)]">
-                    编辑知识条目
-                  </Dialog.Title>
-                  <Dialog.Close asChild>
-                    <button
-                      type="button"
-                      className="ui-icon-button h-8 w-8"
-                      title="关闭"
-                      aria-label="关闭编辑知识条目"
-                    >
-                      <X size={15} />
-                    </button>
-                  </Dialog.Close>
+              <header>
+                <Dialog.Title>编辑知识条目</Dialog.Title>
+                <Dialog.Close asChild>
+                  <IconButton variant="ghost" label="关闭编辑知识条目" disabled={savingEdit}>
+                    <X size={18} aria-hidden="true" />
+                  </IconButton>
+                </Dialog.Close>
+              </header>
+              <Dialog.Description className="sr-only">
+                编辑知识条目的标题、正文、标签和关联知识条目。
+              </Dialog.Description>
+              <form noValidate onSubmit={(event) => {
+                event.preventDefault();
+                if (!savingEdit && editLabelIndex && editTitle.trim() && editContent.trim()) void saveEdit();
+              }}>
+                <div className="rs-edit-fields">
+                  {editError && <InlineError message={editError} />}
+                  <Field label="知识标题" value={editTitle} required onChange={(e) => setEditTitle(e.target.value)} />
+                  <label className="workbench-field">
+                    <span>知识正文</span>
+                    <Textarea value={editContent} required onChange={(e) => setEditContent(e.target.value)} />
+                  </label>
+                  <Field label="标签" placeholder="多个标签用逗号分隔" value={editTagsText} onChange={(e) => setEditTagsText(e.target.value)} />
+                  <Field label="关联知识条目" placeholder="多个标题用逗号分隔" value={editRelatedText} onChange={(e) => setEditRelatedText(e.target.value)} />
                 </div>
-                <Dialog.Description className="sr-only">
-                  编辑知识条目的标题、正文、标签和关联知识条目。
-                </Dialog.Description>
-                {error && (
-                  <div className="ui-alert-bad mb-3" role="alert">
-                    {error}
-                  </div>
-                )}
-                <div className="grid gap-3">
-                  <Input
-                    value={editTitle}
-                    onChange={(e) => setEditTitle(e.target.value)}
-                    placeholder="知识标题"
-                    aria-label="知识标题"
-                    className="ui-field h-10"
-                  />
-                  <Textarea
-                    value={editContent}
-                    onChange={(e) => setEditContent(e.target.value)}
-                    placeholder="知识正文"
-                    aria-label="知识正文"
-                    className="ui-textarea min-h-[140px] text-sm leading-6"
-                  />
-                  <Input
-                    value={editTagsText}
-                    onChange={(e) => setEditTagsText(e.target.value)}
-                    placeholder="标签，用逗号分隔"
-                    aria-label="标签"
-                    className="ui-field h-10"
-                  />
-                  <Input
-                    value={editRelatedText}
-                    onChange={(e) => setEditRelatedText(e.target.value)}
-                    placeholder="关联知识条目（逗号分隔的标题）"
-                    aria-label="关联知识条目"
-                    className="ui-field h-10"
-                  />
-                </div>
-                <div className="mt-4 flex justify-end gap-2">
-                  <button
-                    type="button"
-                    disabled={savingEdit}
-                    onClick={() => void closeEditor()}
-                    className="ui-button-secondary"
-                  >
-                    取消
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void saveEdit()}
-                    disabled={
-                      savingEdit || !editLabelIndex || !editTitle.trim() || !editContent.trim()
-                    }
-                    className="ui-button-primary"
-                  >
-                    {savingEdit ? "保存中..." : "保存"}
-                  </button>
-                </div>
-              </motion.div>
+                <footer>
+                  <Button disabled={savingEdit} onClick={() => void closeEditor()}>取消</Button>
+                  <Button type="submit" variant="primary" loading={savingEdit} disabled={!editLabelIndex || !editTitle.trim() || !editContent.trim()}>
+                    {savingEdit ? "保存中…" : "保存"}
+                  </Button>
+                </footer>
+              </form>
             </Dialog.Content>
           )}
         </Dialog.Portal>
       </Dialog.Root>
       {dialog}
-    </div>
-  );
-}
-
-function ReviewEmptyState({
-  stats,
-  reviewStats,
-  onNavigate,
-}: {
-  stats: api.DueReviewStats | null;
-  reviewStats: api.ReviewStatsResponse | null;
-  onNavigate: (page: Page) => void;
-}) {
-  const hasNoConfirmedCards = (stats?.total_confirmed ?? 0) === 0;
-  const reviewedToday = stats?.reviewed_today ?? 0;
-  const nextScheduled = reviewStats?.upcoming.find((day) => day.count > 0);
-  const title = hasNoConfirmedCards
-    ? "从第一道复习题开始"
-    : reviewedToday > 0
-      ? "当前队列已完成"
-      : "今天没有可复习内容";
-  const description = hasNoConfirmedCards
-    ? "先确认知识条目，再为它创建复习题；知识正文与复习题分别维护。"
-    : reviewedToday > 0
-      ? "当前队列已经清空，可按自己的节奏稍后继续。"
-      : "没有需要立即处理的复习题，可以继续整理知识或查看学习节奏。";
-
-  return (
-    <section className="ui-panel overflow-hidden">
-      <div className="ui-soft-divider border-b px-5 py-7 text-center sm:px-8 sm:py-9">
-        <span className="ui-status-accent mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl ring-1 ring-[var(--ui-selected-border)]">
-          {hasNoConfirmedCards ? (
-            <Brain size={23} strokeWidth={2} />
-          ) : (
-            <CheckCircle2 size={23} strokeWidth={2} />
-          )}
-        </span>
-        <p className="ui-section-kicker">今日复习</p>
-        <h3 className="mt-2 text-lg font-semibold tracking-tight text-[var(--ui-text)]">
-          {title}
-        </h3>
-        <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-[var(--ui-text-muted)]">
-          {description}
-        </p>
-        <p className="mt-4 text-3xl font-semibold tracking-tight text-[var(--ui-text)]">
-          {hasNoConfirmedCards ? "—" : "0"}
-          <span className="ml-1 text-sm font-medium text-[var(--ui-text-subtle)]">
-            道待复习题
-          </span>
-        </p>
-      </div>
-
-      <div className="ui-metric-grid grid grid-cols-3">
-        <ReviewMetric
-          icon={CheckCircle2}
-          label="今日已复习"
-          value={reviewedToday}
-          suffix="次"
-        />
-        <ReviewMetric
-          icon={BookMarked}
-          label="已沉淀条目"
-          value={stats?.total_confirmed ?? 0}
-          suffix="个"
-        />
-        <ReviewMetric
-          icon={CalendarClock}
-          label="下一批复习"
-          value={nextScheduled ? nextScheduled.date.slice(5) : "—"}
-          suffix={nextScheduled ? `${nextScheduled.count} 道` : ""}
-        />
-      </div>
-
-      <div className="ui-soft-divider flex flex-col gap-2 border-t px-5 py-4 sm:flex-row sm:justify-center">
-        <button
-          type="button"
-          onClick={() => onNavigate("knowledge")}
-          className="ui-button-primary w-full sm:w-auto"
-        >
-          <BookMarked size={14} />{" "}
-          {hasNoConfirmedCards ? "去知识页创建复习题" : "查看知识库"}
-        </button>
-        <button
-          type="button"
-          onClick={() => onNavigate("stats")}
-          className="ui-button-secondary w-full sm:w-auto"
-        >
-          <BarChart3 size={14} /> 查看复习统计
-        </button>
-      </div>
-    </section>
-  );
-}
-
-function ReviewBatchComplete({
-  remaining,
-  onContinue,
-  onNavigate,
-}: {
-  remaining: number;
-  onContinue: () => void;
-  onNavigate: (page: Page) => void;
-}) {
-  return (
-    <section className="ui-panel overflow-hidden">
-      <div className="ui-soft-divider border-b px-5 py-7 text-center sm:px-8 sm:py-9">
-        <span className="ui-status-success mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl ring-1 ring-[var(--ui-success-border)]">
-          <CheckCircle2 size={23} strokeWidth={2} />
-        </span>
-        <p className="ui-section-kicker">本批复习</p>
-        <h3 className="mt-2 text-lg font-semibold tracking-tight text-[var(--ui-text)]">
-          这一批完成了
-        </h3>
-        <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-[var(--ui-text-muted)]">
-          还有待复习题，可以按自己的节奏继续下一批。
-        </p>
-        <p className="mt-4 text-3xl font-semibold tracking-tight text-[var(--ui-text)]">
-          {remaining}
-          <span className="ml-1 text-sm font-medium text-[var(--ui-text-subtle)]">
-            道待复习题
-          </span>
-        </p>
-      </div>
-      <div className="ui-soft-divider flex flex-col gap-2 border-t px-5 py-4 sm:flex-row sm:justify-center">
-        <button
-          type="button"
-          onClick={onContinue}
-          className="ui-button-primary w-full sm:w-auto"
-        >
-          <ArrowRight size={14} /> 继续下一批
-        </button>
-        <button
-          type="button"
-          onClick={() => onNavigate("stats")}
-          className="ui-button-secondary w-full sm:w-auto"
-        >
-          <BarChart3 size={14} /> 查看复习统计
-        </button>
-      </div>
-    </section>
-  );
-}
-
-function ReviewMetric({
-  icon: Icon,
-  label,
-  value,
-  suffix,
-}: {
-  icon: LucideIcon;
-  label: string;
-  value: number | string;
-  suffix: string;
-}) {
-  return (
-    <div className="flex min-w-0 flex-col items-center gap-1 px-2 py-4 text-center sm:px-4">
-      <Icon size={14} className="text-[var(--ui-text-subtle)]" />
-      <span className="truncate text-[11px] text-[var(--ui-text-subtle)]">
-        {label}
-      </span>
-      <span className="text-sm font-semibold text-[var(--ui-text)]">
-        {value}
-        {suffix && (
-          <span className="ml-1 text-[11px] font-normal text-[var(--ui-text-subtle)]">
-            {suffix}
-          </span>
-        )}
-      </span>
     </div>
   );
 }
