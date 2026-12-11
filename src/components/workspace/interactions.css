@@ -250,20 +250,6 @@
     opacity: 0.5;
   }
 }
-.ft-stats .ft-month-nav .ft-month-select {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  min-width: 126px;
-  min-height: 38px;
-  padding: 0 10px;
-  font-size: 13px;
-  font-weight: 550;
-  white-space: nowrap;
-  border-radius: 7px;
-}
-.ft-stats .ft-month-nav .ft-month-select:hover,
 .ft-month-select[data-state="open"] {
   background: var(--ui-surface-hover);
 }
@@ -314,11 +300,6 @@
 @media (max-width: 767px) {
   .ix-month-grid button {
     min-height: 44px;
-  }
-  .ft-stats .ft-month-nav .ft-month-select {
-    min-width: 116px;
-    gap: 5px;
-    padding: 0 6px;
   }
 }
 

@@ -228,10 +228,11 @@ let records = Array.from({ length: 45 }, (_, i) => {
 });
 let recordTrash = [];
 let statsFail = false;
+let statsReviewKinds = null;
 let summaryFail = false;
 let legacyReviewQuery = false;
 let analyzeDelay = 0;
-const dateStates = new Map();
+const dateStates = new Map([["2026-09-06", { reason: "休息", note: "合成状态" }]]);
 
 const frontendOrigin = new URL(
   process.env.KNOWLEDGE_FRONTEND_ORIGIN || "http://127.0.0.1:8080",
@@ -353,7 +354,7 @@ await context.route("**/*", async (route) => {
             missing_days: 5,
             total_words: 6400,
             avg_words: 427,
-            mood_counts: {},
+            mood_counts: { "专注": 3, "平静": 2 },
           });
     if (path === "/stats/month") {
       const year = Number(url.searchParams.get("year")),
@@ -388,14 +389,14 @@ await context.route("**/*", async (route) => {
         avg_words: 340,
         top_terms: [{ term: "RAII", count: 3 }],
       });
-    if (path === "/reviews")
+    if (path === "/reviews") {
+      const kind = url.searchParams.get("kind");
+      if (statsReviewKinds && url.searchParams.has("period_start") && !statsReviewKinds.includes(kind))
+        return send([]);
       return send(
-        reviews.filter(
-          (review) =>
-            !url.searchParams.get("kind") ||
-            review.kind === url.searchParams.get("kind"),
-        ),
+        reviews.filter((review) => !kind || review.kind === kind),
       );
+    }
     if (path === "/review/heatmap") return send([]);
     if (path === "/ai/summary") {
       if (summaryFail) return send({ error: "Simulated AI failure" }, 500);
@@ -991,15 +992,172 @@ async function settingsRegression() {
   });
   await page.setViewportSize(previousViewport);
 }
+async function statisticsRegression() {
+  await check("word chart exposes a dated tooltip and highlights the same calendar day", async () => {
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await go("/stats?date=2026-09");
+    const chart = page.locator(".stats-daily .recharts-wrapper");
+    const bar = chart.locator(".recharts-bar-rectangle path").first();
+    await bar.hover();
+    const tooltip = chart.getByRole("status");
+    await tooltip.waitFor();
+    const date = await tooltip.locator("time").getAttribute("datetime");
+    assert(await tooltip.getByText(/\d+ 字/).isVisible());
+    await page.locator(`[data-date="${date}"][data-highlighted]`).waitFor();
+    await page.getByRole("heading", { name: "记录月历" }).hover();
+    await page.locator("[data-highlighted]").waitFor({ state: "detached" });
+
+    const surface = chart.locator(".recharts-surface[tabindex]");
+    await surface.focus();
+    await page.keyboard.press("ArrowRight");
+    await tooltip.waitFor();
+    assert(await tooltip.locator("time").getAttribute("datetime"));
+  });
+
+  for (const width of [1440, 1280, 1024, 768, 390, 320]) {
+    await check(`statistics content and controls fit ${width}px`, async () => {
+      await page.setViewportSize({ width, height: width === 320 ? 568 : 960 });
+      await go("/stats?date=2026-09");
+      await healthy("[data-calendar-cell=day]");
+      for (const view of [
+        { label: "记录概览", selector: ".stats-coverage", name: "records" },
+        { label: "记忆复习", selector: ".stats-due", name: "memory" },
+        { label: "知识整理", selector: ".stats-library", name: "knowledge" },
+        { label: "生成复盘", selector: ".stats-review-panel", name: "generate" },
+      ]) {
+        if (view.name !== "records") {
+          if (width < 768) {
+            await page.getByRole("combobox", { name: "统计分类" }).click();
+            await page.getByRole("option", { name: view.label, exact: true }).click();
+          } else {
+            await page.getByRole("tab", { name: view.label, exact: true }).click();
+          }
+        }
+        await page.locator(view.selector).first().waitFor();
+        assert(await page.locator(".ft-stats").evaluate(stats => {
+          const box = stats.getBoundingClientRect();
+          return document.documentElement.scrollWidth <= innerWidth &&
+            [...stats.querySelectorAll(".stats-panel, .stats-toolbar [role=combobox], .stats-day-main, .stats-actions button")]
+              .filter(node => node.getClientRects().length > 0).every(node => {
+                const rect = node.getBoundingClientRect();
+                return rect.left >= box.left && rect.right <= box.right + 1;
+              });
+        }), `${view.label} content fits at ${width}px`);
+        if (view.name === "generate") {
+          const weekPicker = page.getByRole("button", { name: "选择一周", exact: true });
+          assert(await weekPicker.evaluate(button => {
+            const date = button.querySelector("span");
+            const icon = button.querySelector("svg");
+            return date.scrollWidth <= date.clientWidth + 1 &&
+              date.getBoundingClientRect().right <= icon.getBoundingClientRect().left;
+          }), `week picker date fits beside its icon at ${width}px`);
+        }
+        if (width === 1440 || width === 390) await shot(`stats-${view.name}-${width}`);
+        if (width === 320 && view.name === "records") {
+          const readingArea = await page.locator("#main-content").boundingBox();
+          const firstDay = await page.locator("[data-calendar-cell=day] .stats-day-main").first().boundingBox();
+          assert(firstDay.y + firstDay.height <= readingArea.y + readingArea.height,
+            "the first calendar date is fully reachable above the mobile navigation");
+          await shot("stats-records-320");
+        }
+      }
+    });
+  }
+
+  await check("mobile date actions hand focus back to the same calendar day", async () => {
+    await go("/stats?date=2026-09");
+    const day = page.getByRole("button", { name: /2026年9月6日，打开日期操作/ });
+    await day.click();
+    const actions = page.getByRole("dialog", { name: "日期操作", exact: true });
+    await actions.getByRole("button", { name: "编辑日期状态" }).click();
+    const exemption = page.getByRole("dialog", { name: "日期状态", exact: true });
+    await exemption.waitFor();
+    assert.equal(await exemption.getByRole("button", { name: "休息", exact: true }).getAttribute("aria-pressed"), "true");
+    await page.keyboard.press("Escape");
+    await exemption.waitFor({ state: "hidden" });
+    await page.waitForFunction(element => element === document.activeElement, await day.elementHandle());
+  });
+
+  await check("statistics dark theme preserves emphasis and reduced motion", async () => {
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+    await go("/stats?date=2026-09");
+    await page.evaluate(() => localStorage.setItem("themeMode", "dark"));
+    await page.reload();
+    await healthy(".stats-coverage");
+    await page.waitForFunction(() => document.documentElement.classList.contains("dark"));
+    assert.equal(await page.locator(".stats-view").evaluate(node => getComputedStyle(node).animationName), "none");
+    await shot("stats-records-dark-1440");
+  });
+
+  await check("statistics aligns card edges and review rows with empty and unequal previews", async () => {
+    await page.getByRole("tab", { name: "知识整理", exact: true }).click();
+    await page.getByText("尚无复用记录。使用知识解决问题后，可以在阅读区一键记录。", { exact: true }).waitFor();
+    const knowledge = await page.locator(".stats-knowledge").evaluate(grid => {
+      const bounds = (selector) => grid.querySelector(selector).getBoundingClientRect();
+      return {
+        titleInset: bounds(".stats-library h2").left - bounds(".ko-weekly h2").left,
+        top: bounds(".stats-library").top - bounds(".stats-quality").top,
+        bottom: bounds(".ko-weekly").bottom - bounds(".stats-quality").bottom,
+      };
+    });
+    for (const [edge, difference] of Object.entries(knowledge)) {
+      assert(Math.abs(difference) <= 1, `knowledge ${edge} differs by ${difference}px`);
+    }
+    await shot("stats-aligned-knowledge");
+
+    for (const kinds of [[], ["weekly"]]) {
+      statsReviewKinds = kinds;
+      await go("/stats?date=2026-09");
+      await page.getByRole("tab", { name: "生成复盘", exact: true }).click();
+      const empty = page.getByText("这个周期还没有 AI 复盘。", { exact: true });
+      await empty.first().waitFor();
+      assert.equal(await empty.count(), kinds.length ? 1 : 2);
+
+      const assertReviewRows = async () => {
+        const rows = await page.locator(".stats-review-panel").evaluateAll(panels => panels.map(panel => {
+          const bounds = (selector) => panel.querySelector(selector).getBoundingClientRect();
+          return {
+            title: bounds("h3").top,
+            period: bounds(".stats-period strong").top,
+            preview: bounds(".stats-review-preview").top,
+            action: bounds(".stats-actions button").top,
+            bottom: panel.getBoundingClientRect().bottom,
+          };
+        }));
+        assert.equal(rows.length, 2);
+        for (const [row, position] of Object.entries(rows[0])) {
+          assert(Math.abs(position - rows[1][row]) <= 1, `review ${row} differs: ${position}, ${rows[1][row]}`);
+        }
+        return rows[0].bottom;
+      };
+      const commonBottom = await assertReviewRows();
+      if (!kinds.length) {
+        await shot("stats-aligned-reviews");
+        await page.getByText(/本周未记录 ·/).click();
+        await page.getByRole("button", { name: "补写", exact: true }).waitFor();
+        assert(Math.abs(await assertReviewRows() - commonBottom) <= 1, "weekly details do not resize the review panels");
+      }
+    }
+    statsReviewKinds = null;
+    await page.evaluate(() => localStorage.removeItem("themeMode"));
+    await page.emulateMedia({ colorScheme: "light", reducedMotion: "no-preference" });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await go("/stats?date=2026-09");
+  });
+}
+
 try {
-  if (process.env.KNOWLEDGE_SETTINGS_ONLY === "1") {
+  if (process.env.KNOWLEDGE_STATS_ONLY === "1") {
+    await statisticsRegression();
+  } else if (process.env.KNOWLEDGE_SETTINGS_ONLY === "1") {
     await settingsRegression();
   } else if(process.env.KNOWLEDGE_TODAY_MARKDOWN_ONLY === "1") {
     await check("Today Markdown outline, code wrapping and table alignment work across viewports", todayMarkdownRegression);
   } else if(process.env.KNOWLEDGE_UI_GUIDELINES_ONLY === "1") {
     for(const width of [320,390,768,1024,1280,1440]) {
       await page.setViewportSize({width,height:width===320?568:1000});
-      for(const [name,path,selector] of [["history","/history",".history-card-main"],["knowledge","/knowledge",".kl-card"],["reviews","/reviews",".rp-period"],["stats","/stats?date=2026-09",".ft-metric"]]) {
+      for(const [name,path,selector] of [["history","/history",".history-card-main"],["knowledge","/knowledge",".kl-card"],["reviews","/reviews",".rp-period"],["stats","/stats?date=2026-09",".stats-coverage"]]) {
         await go(path);await healthy(selector);
         await check(`${name} readable content and shared controls fit ${width}px`,async()=>{
           const main=await page.locator("#main-content").boundingBox(),content=await page.locator(selector).first().boundingBox();
@@ -1007,7 +1165,7 @@ try {
           assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
           assert.equal(await page.locator("#main-content").evaluate(e=>getComputedStyle(e).paddingBottom),"0px");
           const clipped=await page.locator("#main-content .ui-select-trigger").evaluateAll(es=>es.filter(e=>e.getClientRects().length).some(e=>{const r=e.getBoundingClientRect(),m=document.getElementById("main-content").getBoundingClientRect();return r.right>m.right+1||r.left<m.left-1;}));assert(!clipped);
-          if(name==="stats")assert(await page.locator(".ft-monthly-story").evaluate(panel=>{const p=panel.getBoundingClientRect();return [...panel.querySelectorAll(".ft-monthly-ring,.ft-monthly-legend")].every(e=>{const r=e.getBoundingClientRect();return r.left>=p.left&&r.right<=p.right+1;});}),"overview graphics and labels fit their panel without masked clipping");
+          if(name==="stats")assert(await page.locator(".stats-coverage").evaluate(panel=>{const p=panel.getBoundingClientRect();return [...panel.querySelectorAll(".stats-meter,.stats-coverage-legend")].every(e=>{const r=e.getBoundingClientRect();return r.left>=p.left&&r.right<=p.right+1;});}),"overview graphics and labels fit their panel without masked clipping");
         });
         if(width===320||width===1440)await shot(`guidelines-${name}-${width}`);
       }
@@ -1046,8 +1204,8 @@ try {
   });
   await check("production chart including XAxis renders", async () => {
     await page.getByRole("tab", { name: "记忆复习", exact: true }).click();
-    await healthy(".recharts-wrapper");
-    assert((await page.locator(".recharts-bar-rectangle").count()) > 0);
+    await healthy(".stats-activity .recharts-wrapper");
+    assert((await page.locator(".stats-activity .recharts-bar-rectangle").count()) > 0);
     await page.getByRole("tab", { name: "记录概览" }).click();
   });
   await check("direct reload keeps statistics usable", async () => {
@@ -1296,20 +1454,7 @@ try {
       );
     },
   );
-  for (const width of [1440, 1024, 768, 390, 360]) {
-    await check(`statistics and navigation fit ${width}px`, async () => {
-      await page.setViewportSize({ width, height: width < 640 ? 844 : 960 });
-      await go("/stats?date=2026-09");
-      await healthy("[data-calendar-cell=day]");
-      assert.equal(
-        await page.evaluate(
-          () => document.documentElement.scrollWidth > innerWidth,
-        ),
-        false,
-      );
-      if (width === 390) await shot("stats-mobile");
-    });
-  }
+  await statisticsRegression();
   await check(
     "mobile more menu retains all secondary destinations",
     async () => {

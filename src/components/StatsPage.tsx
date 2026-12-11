@@ -1,19 +1,19 @@
 import { useMobileLayout } from "../lib/useMobileLayout";
 import { SelectField, SelectItem } from "./ui/select";
 import { Textarea } from "./ui/reading-surface";
-import ReadingActions from "./workspace/ReadingActions";
 import WeeklyReuse from "./knowledge/WeeklyReuse";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis } from "recharts";
-import type { MouseEvent } from "react";
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import type { ReactNode } from "react";
 import MonthPicker from "./workspace/MonthPicker";
 import WorkspaceHeader from "./workspace/WorkspaceHeader";
-import { Tabs, TabsList, TabsTrigger } from "./ui/tabs";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
+import { Button, IconButton } from "./ui/button";
+import { InlineError, LoadingState } from "./ui/Feedback";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   BarChart3,
   BookMarked,
-  BookOpenText,
   Brain,
   CalendarRange,
   ChevronLeft,
@@ -24,13 +24,13 @@ import {
   Folder,
   HeartPulse,
   LineChart,
-  LoaderCircle,
   PencilLine,
   Plane,
   ShieldCheck,
   Sparkles,
   Tags,
   Umbrella,
+  X,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import * as api from "../lib/api";
@@ -54,36 +54,91 @@ import { ReviewStatusPill } from "./reviews/ReviewShared";
 import DatePickerPopover from "./ui/date-picker";
 import { toast } from "sonner";
 import { useQuery } from "@tanstack/react-query";
+import "./stats.css";
 
 function ChartTooltip({
   active,
   payload,
   label,
+  unit,
+  onDateChange,
 }: {
   active?: boolean;
   payload?: Array<{ value?: number | string; name?: string; color?: string }>;
   label?: string | number;
+  unit: string;
+  onDateChange?: (date: string | null) => void;
 }) {
-  if (!active || !payload || payload.length === 0) return null;
-  const p = payload[0];
+  const date = active && typeof label === "string" ? label : null;
+  useEffect(() => {
+    onDateChange?.(date);
+    return () => onDateChange?.(null);
+  }, [date, onDateChange]);
+
+  const series = payload?.[0];
+  if (!date || !series) return null;
   return (
-    <div className="ui-modal-surface w-auto px-3 py-2 text-xs">
-      {label != null && label !== "" && (
-        <div className="mb-1 font-medium text-[var(--ui-text-muted)]">
-          {formatDateLabel(String(label))}
-        </div>
-      )}
-      <div className="flex items-center gap-2">
-        <span
-          className="h-2 w-2 shrink-0 rounded-full"
-          style={{ backgroundColor: p.color || "var(--ui-accent-solid)" }}
-        />
-        {p.name ? (
-          <span className="text-[var(--ui-text-muted)]">{p.name}</span>
-        ) : null}
-        <span className="ml-auto font-semibold text-[var(--ui-text)]">
-          {p.value}
-        </span>
+    <div className="ui-modal-surface stats-tooltip" role="status">
+      <time dateTime={date}>{formatDateLabel(date)}</time>
+      <div><span>{series.name}</span><strong>{series.value?.toLocaleString()} {unit}</strong></div>
+    </div>
+  );
+}
+
+function StatsChart({
+  data,
+  dataKey,
+  label,
+  unit,
+  onDateChange,
+}: {
+  data: Array<{ date: string }>;
+  dataKey: "word_count" | "count";
+  label: string;
+  unit: string;
+  onDateChange?: (date: string | null) => void;
+}) {
+  return (
+    <div className="stats-chart">
+      <div className="stats-chart-plot">
+        <ResponsiveContainer width="100%" height="100%">
+          <BarChart
+            data={data}
+            title={label}
+            accessibilityLayer
+            margin={{ top: 8, right: 0, bottom: 0, left: 0 }}
+          >
+            <CartesianGrid vertical={false} stroke="var(--ui-border)" strokeDasharray="3 4" />
+            <XAxis dataKey="date" hide />
+            <YAxis
+              width={34}
+              tickCount={4}
+              allowDecimals={false}
+              axisLine={false}
+              tickLine={false}
+              tick={{ fill: "var(--ui-text-muted)", fontSize: 10 }}
+              tickFormatter={(value: number) => chartNumber.format(value)}
+            />
+            <Tooltip
+              content={<ChartTooltip unit={unit} onDateChange={onDateChange} />}
+              cursor={{ fill: "var(--ui-surface-selected)", radius: 4 }}
+              isAnimationActive={false}
+            />
+            <Bar
+              dataKey={dataKey}
+              name={label}
+              fill="var(--ui-accent-solid)"
+              activeBar={{ fill: "var(--ui-accent-solid)" }}
+              radius={[4, 4, 0, 0]}
+              maxBarSize={36}
+              isAnimationActive={false}
+            />
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+      <div className="stats-chart-axis" aria-hidden="true">
+        <span>{formatMonthDay(data[0]?.date || "")}</span>
+        <span>{formatMonthDay(data.at(-1)?.date || "")}</span>
       </div>
     </div>
   );
@@ -168,48 +223,44 @@ function parseMonthParam(value?: string) {
 }
 
 const weekdays = ["日", "一", "二", "三", "四", "五", "六"];
+const chartNumber = new Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 1 });
 const exemptionReasons = ["休息", "放假", "请假", "生病", "出差", "其他"];
-type StatTone = "accent" | "green" | "amber" | "gray" | "rose" | "sky";
+const statsViews = [
+  { key: "records", label: "记录概览", icon: CalendarRange },
+  { key: "memory", label: "记忆复习", icon: Brain },
+  { key: "knowledge", label: "知识整理", icon: BookMarked },
+  { key: "generate", label: "生成复盘", icon: Sparkles },
+];
 
 const knowledgeQualityOptions: Array<{
   key: api.KnowledgeCardQuality;
   label: string;
-  hint: string;
   icon: LucideIcon;
-  tone: StatTone;
 }> = [
   {
     key: "missing_source",
     label: "未关联来源",
-    hint: "仅筛选没有来源定位的知识条目",
     icon: FileText,
-    tone: "gray",
   },
   {
     key: "missing_project",
     label: "未归入空间",
-    hint: "主题或项目归属",
     icon: Folder,
-    tone: "sky",
   },
   {
     key: "missing_tags",
     label: "缺少标签",
-    hint: "补充检索标签",
     icon: Tags,
-    tone: "accent",
   },
   {
     key: "short_content",
     label: "内容过短",
-    hint: "补成可复习的完整表述",
     icon: BookMarked,
-    tone: "rose",
   },
 ];
 
 const STEP_LABELS: Record<Exclude<ReviewGenerationStep, "idle">, string> = {
-  collecting: "收集本周记录",
+  collecting: "收集记录",
   requesting: "请求 AI",
   saving: "生成草稿",
 };
@@ -233,8 +284,11 @@ export default function StatsPage({
   initialMonth?: string;
   onMonthChange?: (month: string) => void;
 }) {
-  const mobile=useMobileLayout();
+  const mobile = useMobileLayout();
   const [statsTab, setStatsTab] = useState("records");
+  const [chartDate, setChartDate] = useState<string | null>(null);
+  const generationHeading = useRef<HTMLElement>(null);
+  const focusGeneration = useRef(false);
   const now = new Date();
   const initialMonthParts = parseMonthParam(initialMonth);
   const initialIsCurrentMonth = Boolean(
@@ -276,6 +330,8 @@ export default function StatsPage({
   const [exemptionNote, setExemptionNote] = useState("");
   const [exemptionError, setExemptionError] = useState("");
   const [savingExemption, setSavingExemption] = useState(false);
+  const calendarDialogOpener = useRef<HTMLButtonElement | null>(null);
+  const pendingExemption = useRef<MonthDayStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [reviewStatsError, setReviewStatsError] = useState("");
@@ -311,7 +367,6 @@ export default function StatsPage({
   const completion = bounds.daysInMonth
     ? Math.round((coveredDays / bounds.daysInMonth) * 100)
     : 0;
-  const completionPercent = Math.min(100, Math.max(0, completion));
   const coreLoading =
     (loading && !overview) || (monthDataChanged && Boolean(overview));
   const coreError = !overview && !loading && Boolean(error);
@@ -461,15 +516,38 @@ export default function StatsPage({
     );
   };
 
-  const openExemptionMenu = (day: MonthDayStats) => {
+  const openExemptionMenu = (day: MonthDayStats, origin: HTMLButtonElement | null) => {
+    calendarDialogOpener.current = origin;
     setExemptionTarget(day);
     setExemptionNote(day.exemption?.note || "");
     setExemptionError("");
   };
 
-  const openDayActions = (day: MonthDayStats) => {
+  const openDayActions = (day: MonthDayStats, origin: HTMLButtonElement) => {
+    calendarDialogOpener.current = origin;
     setDayActionTarget(day);
   };
+
+  const restoreCalendarFocus = (event: Event) => {
+    const trigger = calendarDialogOpener.current;
+    calendarDialogOpener.current = null;
+    if (trigger?.isConnected && trigger.getClientRects().length) {
+      event.preventDefault();
+      trigger.focus({ preventScroll: true });
+    }
+  };
+
+  const openGeneration = () => {
+    focusGeneration.current = true;
+    setStatsTab("generate");
+  };
+
+  useEffect(() => {
+    if (statsTab === "generate" && focusGeneration.current) {
+      focusGeneration.current = false;
+      generationHeading.current?.focus();
+    }
+  }, [statsTab]);
 
   const saveExemption = async (reason: string) => {
     if (!exemptionTarget) return;
@@ -510,7 +588,7 @@ export default function StatsPage({
     }
   };
 
-  const openMissingExemption = (date: string) => {
+  const openMissingExemption = (date: string, origin: HTMLButtonElement) => {
     openExemptionMenu({
       date,
       has_article: false,
@@ -519,7 +597,7 @@ export default function StatsPage({
       title: "",
       id: null,
       exemption: null,
-    });
+    }, origin);
   };
 
   const mountedRef = useRef(true);
@@ -531,7 +609,7 @@ export default function StatsPage({
   }, []);
 
   // 统计快照一次读取统计和热力图；旧服务端或请求失败时保留原有独立降级路径。
-  useEffect(() => {
+  const loadMemoryStats = useCallback(() => {
     setReviewStatsError("");
     setHeatmapError("");
     const loadLegacy = () => {
@@ -572,6 +650,8 @@ export default function StatsPage({
       });
   }, []);
 
+  useEffect(loadMemoryStats, [loadMemoryStats]);
+
   const generateAiReview = async (kind: ReviewKind) => {
     if (!mountedRef.current || generationInFlight.current) return;
     generationInFlight.current = true;
@@ -611,639 +691,410 @@ export default function StatsPage({
         icon={BarChart3}
         title="统计"
         actionsLabel="月份"
-        description={formatMonthLabel(year, month)}
         actions={
-          <div className="ft-month-nav">
-            <button
-              className="shell-icon"
-              onClick={() => shiftMonth(-1)}
-              aria-label="上个月"
-            >
+          <div className="stats-month-controls">
+            <IconButton variant="ghost" label="上个月" onClick={() => shiftMonth(-1)}>
               <ChevronLeft size={18} />
-            </button>
-            <MonthPicker year={year} month={month} onChange={(nextYear, nextMonth) => shiftMonth((nextYear - year) * 12 + nextMonth - month)} />
-            <button
-              className="shell-icon"
-              onClick={() => shiftMonth(1)}
-              aria-label="下个月"
-            >
+            </IconButton>
+            <MonthPicker
+              year={year}
+              month={month}
+              onChange={(nextYear, nextMonth) =>
+                shiftMonth((nextYear - year) * 12 + nextMonth - month)
+              }
+            />
+            <IconButton variant="ghost" label="下个月" onClick={() => shiftMonth(1)}>
               <ChevronRight size={18} />
-            </button>
-            <button className="ui-button-secondary" onClick={goCurrentMonth}>
-              本月
-            </button>
+            </IconButton>
+            <Button onClick={goCurrentMonth}>本月</Button>
           </div>
         }
       />
-      <div className="ft-stats-toolbar">
-        {mobile?<SelectField aria-label="统计分类" value={statsTab} onValueChange={setStatsTab}>
-          <SelectItem value="records">记录概览</SelectItem><SelectItem value="memory">记忆复习</SelectItem><SelectItem value="knowledge">知识整理</SelectItem><SelectItem value="generate">生成复盘</SelectItem>
-        </SelectField>:<Tabs value={statsTab} onValueChange={setStatsTab} className="ft-tabs">
-          <TabsList aria-label="统计分类">
-            <TabsTrigger value="records">
-              <CalendarRange size={15} aria-hidden="true" />记录概览
-            </TabsTrigger>
-            <TabsTrigger value="memory">
-              <Brain size={15} aria-hidden="true" />记忆复习
-            </TabsTrigger>
-            <TabsTrigger value="knowledge">
-              <BookMarked size={15} aria-hidden="true" />知识整理
-            </TabsTrigger>
-            <TabsTrigger value="generate">
-              <Sparkles size={15} aria-hidden="true" />生成复盘
-            </TabsTrigger>
-          </TabsList>
-        </Tabs>}
-      </div>
-      {coreLoading ? (
-        <StatsLoadingState monthLabel={formatMonthLabel(year, month)} />
-      ) : coreError ? (
-        <StatsErrorState
-          message={error}
-          onRetry={() => loadStats()}
-          onOpenSettings={() => onNavigate("settings")}
-        />
-      ) : (
-        <>
-          {error && (
-            <div className="ui-alert-bad mb-4" role="alert">
-              {error}
-              <button
-                onClick={() => loadStats()}
-                className="ui-button-secondary"
-              >
-                重试
-              </button>
-            </div>
+      <Tabs value={statsTab} onValueChange={setStatsTab}>
+        <div className="stats-toolbar">
+          {mobile ? (
+            <>
+              <SelectField aria-label="统计分类" value={statsTab} onValueChange={setStatsTab}>
+                {statsViews.map(({ key, label }) => (
+                  <SelectItem key={key} value={key}>{label}</SelectItem>
+                ))}
+              </SelectField>
+              <time dateTime={selectedMonthKey}>{formatMonthLabel(year, month)}</time>
+            </>
+          ) : (
+            <TabsList aria-label="统计分类">
+              {statsViews.map(({ key, label, icon: Icon }) => (
+                <TabsTrigger key={key} value={key}>
+                  <Icon size={16} strokeWidth={1.75} aria-hidden="true" />
+                  {label}
+                </TabsTrigger>
+              ))}
+            </TabsList>
           )}
-          {statsTab === "records" && (
-            <section className="ft-stats-view ft-stats-records">
-              <div className="ft-records-summary">
-              <div className="ft-metrics">
-                <Metric
-                  label="记录天数"
-                  icon={CalendarRange}
-                  value={writtenDays}
-                  unit="天"
-                  note="已保存的今日记录"
-                />
-                <Metric
-                  label="累计字数"
-                  icon={FileText}
-                  value={overview?.total_words || 0}
-                  unit="字"
-                  note="本月记录中的文字"
-                />
-                <Metric
-                  label="连续覆盖"
-                  icon={BarChart3}
-                  value={overview?.current_streak || 0}
-                  unit="天"
-                  note={
-                    overview?.streak_exempted_days
-                      ? "含 " + overview.streak_exempted_days + " 天日期状态"
-                      : "当前连续记录覆盖天数"
-                  }
-                />
-                <Metric
-                  label="日期状态"
-                  icon={ShieldCheck}
-                  value={exemptedDays}
-                  unit="天"
-                  note="不计为记录，也不会打断连续覆盖"
-                />
-              </div>
-              <div className="ft-monthly-story">
-                <div className="ft-monthly-story-copy">
-                  <h2>本月概览</h2>
-                  <div className="ft-monthly-story-actions"><ReadingActions label="月度回顾操作" triggerText="回顾">
-                    <button
-                      className="ui-button-primary"
-                      onClick={() => setStatsTab("generate")}
-                    >
-                      <Sparkles size={15} />
-                      生成周期复盘
-                    </button>
-                    <button
-                      className="ui-button-ghost"
-                      onClick={() => onNavigate("reviews")}
-                    >
-                      浏览复盘库
-                      <ChevronRight size={15} />
-                    </button>
-                  </ReadingActions></div>
-                </div>
-                <div className="ft-monthly-story-progress">
-                  <div
-                    className="ft-monthly-ring"
-                    role="img"
-                    aria-label={"本月覆盖率 " + completion + "%"}
-                    style={{
-                      background:
-                        "conic-gradient(var(--ui-accent-solid) " +
-                        completionPercent +
-                        "%, var(--ui-surface-inset) 0)",
-                    }}
-                  >
-                    <div aria-hidden="true">
-                      <strong>{completion}%</strong>
-                      <span>月度覆盖</span>
-                    </div>
-                  </div>
-                  <div className="ft-monthly-legend">
-                    <span>
-                      <i data-kind="record" />
-                      已记录
-                    </span>
-                    <span>
-                      <i data-kind="exempt" />
-                      日期状态
-                    </span>
-                  </div>
-                </div>
-              </div>
-              </div>
-              <div className="ft-stats-overview">
-                <section className="ft-panel ft-calendar">
-                  <header className="ft-panel-heading">
-                    <h2>记录月历</h2>
-                    <span className="ft-caption">日期编辑 · 盾牌设状态</span>
-                  </header>
-                  <div className="ft-weekdays">
-                    {weekdays.map((day) => (
-                      <span key={day}>{day}</span>
-                    ))}
-                  </div>
-                  <div
-                    data-calendar-grid="month"
-                    className="ft-calendar-grid"
-                    style={{
-                      gridTemplateRows:
-                        "repeat(" + calendarCells.length / 7 + ", minmax(0, 1fr))",
-                      height:
-                        "calc(" + calendarCells.length / 7 + " * clamp(52px, 6vw, 64px))",
-                    }}
-                  >
-                    {calendarCells.map((day, index) =>
-                      day ? (
-                        <CalendarDay
-                          key={day.date}
-                          day={day}
-                          isToday={day.date === today}
-                          onEditDate={onEditDate}
-                          onOpenDayActions={openDayActions}
-                          onManageExemption={openExemptionMenu}
-                        />
-                      ) : (
-                        <div key={index} data-calendar-cell="blank" />
-                      ),
-                    )}
-                  </div>
-                  <footer className="ft-calendar-legend">
-                    <span>
-                      <i className="ui-accent-fill" />
-                      有记录
-                    </span>
-                    <span>
-                      <i className="ui-success-fill" />
-                      已设日期状态
-                    </span>
-                    <span>
-                      <i />
-                      未记录
-                    </span>
-                  </footer>
-                </section>
-                <div className="ft-stats-aside">
-                  <section className="ft-panel ft-daily-words">
-                    <header className="ft-panel-heading">
-                      <h2>每日字数</h2>
-                      <span className="ft-caption">
-                        {longestDay
-                          ? formatMonthDay(longestDay.date) +
-                            " · " +
-                            longestDay.word_count.toLocaleString() +
-                            " 字"
-                          : "等待第一篇记录"}
-                      </span>
-                    </header>
-                    <div
-                      className="ft-word-chart"
-                      role="img"
-                      aria-label={formatMonthLabel(year, month) + "每日记录字数"}
-                    >
-                      {days.map((day) => (
-                        <div
-                          key={day.date}
-                          title={day.date + "：" + day.word_count + " 字"}
-                        >
-                          <span
-                            style={{
-                              height: day.has_article
-                                ? Math.max(
-                                    3,
-                                    (day.word_count /
-                                      Math.max(1, longestDay?.word_count || 1)) *
-                                      100,
-                                  ) + "%"
-                                : "3px",
-                            }}
-                            data-filled={day.has_article}
-                          />
-                        </div>
-                      ))}
-                    </div>
-                    <div className="ft-chart-axis">
-                      <span>1 日</span>
-                      <span>{bounds.daysInMonth} 日</span>
-                    </div>
-                    <div className="ft-stats-average">
-                      <span>有记录日平均</span>
-                      <strong>
-                        {Math.round(overview?.avg_words || 0).toLocaleString()}{" "}
-                        <small>字</small>
-                      </strong>
-                    </div>
-                  </section>
-                  <section className="ft-panel ft-quick-review">
-                    <h2>周期复盘</h2>
-                    <div>
-                      <button
-                        className="ui-button-primary"
-                        onClick={() => setStatsTab("generate")}
-                      >
-                        生成周期复盘
-                        <ChevronRight size={14} />
-                      </button>
-                      <button
-                        className="ui-button-ghost"
-                        onClick={() => onNavigate("reviews")}
-                      >
-                        查看复盘库
-                      </button>
-                    </div>
-                  </section>
-                  {moodEntries.length > 0 && (
-                    <section className="ft-panel ft-mood-records">
-                      <header className="ft-panel-heading">
-                        <h2>心情记录</h2>
-                        <span className="ft-caption">本月标记</span>
-                      </header>
-                      <div className="ft-moods">
-                        {moodEntries.map(([mood, count]) => (
-                          <span key={mood}>
-                            {mood}
-                            <b>{count}</b>
-                          </span>
-                        ))}
-                      </div>
-                    </section>
-                  )}
-                </div>
-              </div>
-            </section>
-          )}
-          {statsTab === "memory" && (
-            <div className="ft-stats-view ft-stats-section ft-stats-memory">
-              {reviewStatsError ? (
-                <div className="ui-alert-warn" role="alert">
-                  {reviewStatsError}
-                </div>
-              ) : !reviewStats ? (
-                <div className="ft-panel ft-search-empty">
-                  正在读取复习统计…
-                </div>
-              ) : (
-                <>
-                  <div className="ft-section-lead">
-                    <div className="ft-section-copy">
-                      <h2>记忆复习</h2>
-                    </div>
-                    <button
-                      className="ui-button-primary"
-                      onClick={() => onNavigate("review")}
-                    >
-                      <Brain size={15} />
-                      前往复习
-                      {reviewStats.due > 0 ? ` · ${reviewStats.due}` : ""}
-                    </button>
-                  </div>
-                  <div className="ft-metrics">
-                    <Metric
-                      label="累计评分"
-                      icon={Brain}
-                      value={reviewStats.total_reviews}
-                      unit="次"
-                    />
-                    <Metric
-                      label="连续复习"
-                      icon={HeartPulse}
-                      value={reviewStats.streak_days}
-                      unit="天"
-                    />
-                    <Metric
-                      label="今日评分"
-                      icon={CalendarRange}
-                      value={reviewStats.reviewed_today}
-                      unit="次"
-                    />
-                    <Metric
-                      label="当前待复习"
-                      icon={BookMarked}
-                      value={reviewStats.due}
-                      unit="题"
-                    />
-                  </div>
-                  {hasMemoryReviewData ? (
-                    <div className="ft-memory-panels">
-                      <section className="ft-panel ft-review-trends">
-                        <header className="ft-panel-heading">
-                          <h2>近 30 天复习</h2>
-                        </header>
-                        <div className="ft-review-chart">
-                          {hasReviewActivity ? (
-                            <ResponsiveContainer width="100%" height="100%">
-                              <BarChart data={reviewStats.daily}>
-                                <XAxis dataKey="date" hide />
-                                <Tooltip content={<ChartTooltip />} />
-                                <Bar
-                                  dataKey="count"
-                                  name="评分次数"
-                                  fill="var(--ui-accent-solid)"
-                                  radius={[3, 3, 0, 0]}
-                                  isAnimationActive={false}
-                                />
-                              </BarChart>
-                            </ResponsiveContainer>
-                          ) : (
-                            <div className="ft-review-empty">
-                              <span aria-hidden="true"><Brain size={17} /></span>
-                              <strong>近 30 天暂无记忆复习</strong>
-                            </div>
-                          )}
-                        </div>
-                        <div className="ft-chart-axis">
-                          <span>{reviewStats.daily[0]?.date}</span>
-                          <span>{reviewStats.daily.at(-1)?.date}</span>
-                        </div>
-                      </section>
-                      <section className="ft-panel ft-upcoming">
-                        <header className="ft-panel-heading">
-                          <h2>接下来 7 天</h2>
-                        </header>
-                        {hasUpcomingReviews ? (
-                          <div>
-                            {reviewStats.upcoming.map((day) => (
-                              <span key={day.date} title={formatDateLabel(day.date)}>
-                                <time>{formatMonthDay(day.date)}</time>
-                                <strong>{day.count}</strong>
-                                <small>题</small>
-                              </span>
-                            ))}
-                          </div>
-                        ) : (
-                          <div className="ft-upcoming-empty">
-                            <span aria-hidden="true"><CalendarRange size={17} /></span>
-                            <strong>未来 7 天暂无待复习题</strong>
-                          </div>
-                        )}
-                      </section>
-                    </div>
-                  ) : (
-                    <section className="ft-panel ft-memory-empty-state">
-                      <span className="ft-memory-empty-icon" aria-hidden="true">
-                        <Brain size={19} />
-                      </span>
-                      <div className="ft-memory-empty-copy">
-                        <h3>开始复习后查看趋势</h3>
-                      </div>
-                      <span className="ft-memory-empty-badge">尚无复习记录</span>
-                    </section>
-                  )}
-                  <details className="ft-panel ft-heatmap">
-                    <summary>
-                      一年复习热力图
-                      <ChevronRight size={15} />
-                    </summary>
-                    {heatmapError ? (
-                      <p className="ft-heatmap-message" role="status">
-                        {heatmapError}
-                      </p>
-                    ) : !heatmapLoaded ? (
-                      <p className="ft-heatmap-message" role="status">
-                        正在读取年度热力图…
-                      </p>
-                    ) : !heatmap.some((day) => day.count > 0) ? (
-                      <div className="ft-heatmap-empty">
-                        <CalendarRange size={16} aria-hidden="true" />
-                        <p>首次记忆复习后开始记录。</p>
-                      </div>
-                    ) : (
-                      <div>
-                        <div>
-                          {heatmap.map((day) => (
-                            <span
-                              key={day.date}
-                              title={`${day.date}：${day.count} 次`}
-                              style={{
-                                background: day.count
-                                  ? `color-mix(in srgb, var(--ui-accent-solid) ${Math.min(100, 25 + day.count * 12)}%, var(--ui-surface-inset))`
-                                  : "var(--ui-surface-inset)",
-                              }}
-                            />
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </details>
-                </>
+        </div>
+        <TabsContent
+          key={statsTab}
+          value={statsTab}
+          className="stats-view"
+          {...(mobile ? {
+            role: "region",
+            "aria-label": statsViews.find(({ key }) => key === statsTab)?.label,
+            "aria-labelledby": undefined,
+          } : {})}
+        >
+          {coreLoading ? (
+            <StatsLoadingState monthLabel={formatMonthLabel(year, month)} />
+          ) : coreError ? (
+            <StatsErrorState
+              message={error}
+              onRetry={() => loadStats()}
+              onOpenSettings={() => onNavigate("settings")}
+            />
+          ) : (
+            <>
+              {error && (
+                <InlineError message={`当前显示上次读取的统计。${error}`} onRetry={() => loadStats()} />
               )}
-            </div>
-          )}
-          {statsTab === "knowledge" && (
-            <div className="ft-stats-view ft-stats-section ft-stats-knowledge">
-              <div className="ft-section-lead">
-                <div className="ft-section-copy">
-                  <h2>知识整理</h2>
-                </div>
-                <button
-                  className="ui-button-secondary"
-                  onClick={() => onNavigate("knowledge")}
-                >
-                  打开知识库
-                  <ChevronRight size={14} />
-                </button>
-              </div>
-              <WeeklyReuse/>
-              {knowledgeSummaryQuery.isError ? (
-                <div className="ui-alert-warn" role="alert">
-                  知识统计读取失败
-                  <button
-                    className="ui-button-secondary"
-                    onClick={() => knowledgeSummaryQuery.refetch()}
-                  >
-                    重试
-                  </button>
-                </div>
-              ) : !knowledgeSummary ? (
-                <p>正在读取…</p>
-              ) : (
-                <>
-                  <div className="ft-metrics">
-                    <Metric label="全部条目" value={knowledgeSummary.total} icon={BookMarked} />
-                    <Metric label="待确认" value={knowledgeSummary.draft} icon={PencilLine} />
-                    <Metric label="已沉淀" value={knowledgeSummary.confirmed} icon={BookOpenText} />
-                    <Metric label="已过时" value={knowledgeSummary.outdated} icon={CircleHelp} />
-                  </div>
-                  <section className="ft-panel">
-                    <header className="ft-panel-heading">
-                      <h2>按需完善</h2>
-                      <span className="ft-caption">以下条件可能重叠</span>
+              {statsTab === "records" && (
+                <div className="stats-records stats-grid">
+                  <section className="stats-panel stats-hero stats-coverage" aria-labelledby="stats-coverage-title">
+                    <header className="stats-heading">
+                      <h2 id="stats-coverage-title">记录覆盖率</h2>
+                      <CalendarRange size={19} strokeWidth={1.75} aria-hidden="true" />
                     </header>
-                    <div className="ft-quality-list">
-                      {knowledgeQualityOptions.map(
-                        ({ key, label, icon: Icon }) => (
-                          <button
-                            key={key}
-                            onClick={() => onOpenKnowledgeQuality(key)}
-                          >
-                            <Icon size={18} />
-                            <span>
-                              {label}
-                              {key === "missing_source" ? "（来源可选）" : ""}
-                            </span>
-                            <strong>{knowledgeSummary[key]}</strong>
-                            <ChevronRight size={16} />
-                          </button>
+                    <div className="stats-hero-value">
+                      <strong>{completion}<small>%</small></strong>
+                      <span>{coveredDays} / {bounds.daysInMonth} 天</span>
+                    </div>
+                    <div className="stats-meter" aria-hidden="true">
+                      <i style={{ width: `${writtenDays / bounds.daysInMonth * 100}%` }} />
+                      <i style={{ width: `${exemptedDays / bounds.daysInMonth * 100}%` }} />
+                    </div>
+                    <div className="stats-coverage-legend">
+                      <Metric label="有记录" value={writtenDays} unit="天" />
+                      <Metric label="已设日期状态" value={exemptedDays} unit="天" />
+                    </div>
+                    <div className="stats-metric-strip">
+                      <Metric label="累计字数" value={overview?.total_words || 0} unit="字" />
+                      <Metric
+                        label="连续覆盖"
+                        value={overview?.current_streak || 0}
+                        unit="天"
+                        note={overview?.streak_exempted_days ? `含 ${overview.streak_exempted_days} 天日期状态` : undefined}
+                      />
+                    </div>
+                  </section>
+
+                  <section className="stats-panel stats-calendar" aria-labelledby="stats-calendar-title">
+                    <header className="stats-heading">
+                      <h2 id="stats-calendar-title">记录月历</h2>
+                      <span className="stats-caption">{formatMonthLabel(year, month)}</span>
+                    </header>
+                    <div className="stats-calendar-weekdays" aria-hidden="true">
+                      {weekdays.map((day) => <span key={day}>{day}</span>)}
+                    </div>
+                    <div className="stats-calendar-grid" data-calendar-grid="month">
+                      {calendarCells.map((day, index) =>
+                        day ? (
+                          <CalendarDay
+                            key={day.date}
+                            day={day}
+                            isToday={day.date === today}
+                            highlighted={day.date === chartDate}
+                            mobile={mobile}
+                            onEditDate={onEditDate}
+                            onOpenDayActions={openDayActions}
+                            onManageExemption={openExemptionMenu}
+                          />
+                        ) : (
+                          <div key={index} data-calendar-cell="blank" />
                         ),
                       )}
                     </div>
-                  </section>
-                </>
-              )}
-            </div>
-          )}
-          {statsTab === "generate" && (
-            <div className="ft-stats-view ft-stats-section ft-stats-generate">
-              <div className="ft-section-lead">
-                <div className="ft-section-copy">
-                  <h2>生成周期复盘</h2>
-                  <p>基于选定周期的今日记录生成独立草稿，原始记录保持不变。</p>
-                </div>
-                <button
-                  className="ui-button-secondary"
-                  onClick={() => onNavigate("reviews")}
-                >
-                  复盘库
-                  <ChevronRight size={14} />
-                </button>
-              </div>
-              {reviewError && (
-                <div className="ui-alert-bad mb-4" role="alert">
-                  {reviewError}
-                </div>
-              )}
-              <div className="ft-generation-context">
-                <DatePickerPopover
-                  value={reviewWeekDate}
-                  onChange={setReviewWeekDate}
-                  label="选择一周"
-                  className="ft-week-picker"
-                />
-                <div>
-                  <span>
-                    {formatDateRange(
-                      selectedWeekBounds.first,
-                      selectedWeekBounds.last,
-                    )}
-                  </span>
-                  <p>
-                    {weekReady && weekReview
-                      ? `${weekReview.days_written} 天记录 · ${weekReview.total_words.toLocaleString()} 字`
-                      : "正在读取本周记录…"}
-                  </p>
-                </div>
-              </div>
-              <div className="ft-generation-grid">
-                <ReviewPanel
-                  title="周复盘"
-                  description="使用所选周的今日记录，生成独立草稿。"
-                  kind="weekly"
-                  periodLabel={formatDateRange(
-                    selectedWeekBounds.first,
-                    selectedWeekBounds.last,
-                  )}
-                  reviews={weeklyReviews}
-                  selectedReview={selectedWeeklyReview}
-                  generating={generatingKind === "weekly"}
-                  generationDisabled={generatingKind !== null || !weekReady}
-                  generationStep={generationStep}
-                  onGenerate={() => generateAiReview("weekly")}
-                  onOpenLibrary={() => onNavigate("reviews")}
-                />
-                <ReviewPanel
-                  title="月复盘"
-                  description="优先使用已确认周复盘，补充未覆盖的记录。"
-                  kind="monthly"
-                  periodLabel={formatMonthLabel(year, month)}
-                  reviews={monthlyReviews}
-                  selectedReview={selectedMonthlyReview}
-                  generating={generatingKind === "monthly"}
-                  generationDisabled={generatingKind !== null}
-                  generationStep={generationStep}
-                  onGenerate={() => generateAiReview("monthly")}
-                  onOpenLibrary={() => onNavigate("reviews")}
-                />
-              </div>
-              {weekReady && weekReview && (
-                <div className="ft-week-details">
-                  {missingDays.length > 0 && (
-                    <details className="ft-panel">
-                      <summary>
-                        本周未记录 · {missingDays.length} 天
-                        <ChevronRight size={15} />
-                      </summary>
-                      <div className="ft-missing-days">
-                        {missingDays.map((date) => (
-                          <div key={date}>
-                            <time>{formatDateLabel(date)}</time>
-                            <button
-                              className="ui-button-secondary"
-                              onClick={() => onEditDate(date)}
-                            >
-                              补写
-                            </button>
-                            <button
-                              className="ui-button-ghost"
-                              onClick={() => openMissingExemption(date)}
-                            >
-                              日期状态
-                            </button>
-                          </div>
-                        ))}
+                    <footer className="stats-calendar-legend">
+                      <span><i data-kind="record" />有记录</span>
+                      <span><ShieldCheck size={13} aria-hidden="true" />已设日期状态</span>
+                      <span><i />未记录</span>
+                    </footer>
+                    {moodEntries.length > 0 && (
+                      <div className="stats-moods">
+                        <span>心情记录</span>
+                        <ul>
+                          {moodEntries.map(([mood, count]) => (
+                            <li key={mood}>{mood}<b>{count}</b></li>
+                          ))}
+                        </ul>
                       </div>
-                    </details>
-                  )}
-                  {weekReview.top_terms.length > 0 && (
-                    <div className="ft-week-terms">
-                      <span>本周关键词</span>
-                      {weekReview.top_terms.slice(0, 10).map((item) => (
-                        <button
-                          key={item.term}
-                          onClick={() => onSearchTerm(item.term)}
-                        >
-                          {item.term}
-                          <small>{item.count}</small>
-                        </button>
-                      ))}
+                    )}
+                  </section>
+
+                  <section className="stats-panel stats-daily" aria-labelledby="stats-daily-title">
+                    <header className="stats-heading">
+                      <h2 id="stats-daily-title">每日字数</h2>
+                      {longestDay && (
+                        <span className="stats-caption">
+                          峰值 · {formatMonthDay(longestDay.date)} · {longestDay.word_count.toLocaleString()} 字
+                        </span>
+                      )}
+                    </header>
+                    {longestDay ? (
+                      <StatsChart
+                        data={days}
+                        dataKey="word_count"
+                        label="每日字数"
+                        unit="字"
+                        onDateChange={setChartDate}
+                      />
+                    ) : (
+                      <p className="stats-empty">这个月还没有今日记录。</p>
+                    )}
+                    {longestDay && (
+                      <div className="stats-average">
+                        <span>有记录日平均</span>
+                        <strong>{Math.round(overview?.avg_words || 0).toLocaleString()} 字</strong>
+                      </div>
+                    )}
+                  </section>
+
+                  <section className="stats-panel stats-review-entry" aria-labelledby="stats-review-entry-title">
+                    <h2 id="stats-review-entry-title"><Sparkles size={17} strokeWidth={1.75} aria-hidden="true" />周期回顾</h2>
+                    <div className="stats-actions">
+                      <Button variant="primary" onClick={openGeneration}>
+                        生成周期复盘 <ChevronRight size={16} aria-hidden="true" />
+                      </Button>
+                      <Button variant="ghost" onClick={() => onNavigate("reviews")}>复盘库</Button>
+                    </div>
+                  </section>
+                </div>
+              )}
+
+              {statsTab === "memory" && (
+                <>
+                  {reviewStatsError ? (
+                    <InlineError message={reviewStatsError} onRetry={loadMemoryStats} />
+                  ) : !reviewStats ? (
+                    <LoadingState label="正在读取复习统计…" rows={2} />
+                  ) : (
+                    <div className="stats-memory stats-grid">
+                      <section className="stats-panel stats-hero stats-due" aria-labelledby="stats-due-title">
+                        <header className="stats-heading">
+                          <h2 id="stats-due-title">当前待复习</h2>
+                          <Brain size={19} strokeWidth={1.75} aria-hidden="true" />
+                        </header>
+                        <div className="stats-hero-value">
+                          <strong>{reviewStats.due.toLocaleString()}<small>题</small></strong>
+                          <Button variant="primary" onClick={() => onNavigate("review")}>
+                            前往复习 <ChevronRight size={16} aria-hidden="true" />
+                          </Button>
+                        </div>
+                        <div className="stats-metric-strip">
+                          <Metric label="今日评分" value={reviewStats.reviewed_today} unit="次" />
+                          <Metric label="连续复习" value={reviewStats.streak_days} unit="天" />
+                          <Metric label="累计评分" value={reviewStats.total_reviews} unit="次" />
+                        </div>
+                      </section>
+
+                      <section className="stats-panel stats-activity" aria-labelledby="stats-activity-title">
+                        <h2 id="stats-activity-title">近 30 天复习</h2>
+                        {hasReviewActivity ? (
+                          <StatsChart data={reviewStats.daily} dataKey="count" label="评分次数" unit="次" />
+                        ) : (
+                          <p className="stats-empty">
+                            {hasMemoryReviewData ? "近 30 天暂无记忆复习。" : "开始复习后即可查看趋势。"}
+                          </p>
+                        )}
+                      </section>
+
+                      <section className="stats-panel stats-upcoming" aria-labelledby="stats-upcoming-title">
+                        <h2 id="stats-upcoming-title">接下来 7 天</h2>
+                        {hasUpcomingReviews ? (
+                          <ul>
+                            {reviewStats.upcoming.map((day) => (
+                              <li key={day.date}>
+                                <time dateTime={day.date} title={formatDateLabel(day.date)}>
+                                  {formatMonthDay(day.date).replace("月", "/").replace("日", "")}
+                                </time>
+                                <strong>{day.count}<small>题</small></strong>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="stats-empty">未来 7 天暂无待复习题。</p>
+                        )}
+                      </section>
+
+                      <details className="stats-panel stats-disclosure stats-heatmap">
+                        <summary>
+                          <CalendarRange size={16} aria-hidden="true" />
+                          一年复习热力图
+                          <ChevronRight size={16} aria-hidden="true" />
+                        </summary>
+                        {heatmapError ? (
+                          <InlineError message={heatmapError} onRetry={loadMemoryStats} />
+                        ) : !heatmapLoaded ? (
+                          <p className="stats-empty" role="status">正在读取年度热力图…</p>
+                        ) : !heatmap.some((day) => day.count > 0) ? (
+                          <p className="stats-empty">首次记忆复习后开始记录。</p>
+                        ) : (
+                          <div className="stats-heatmap-scroll" role="region" aria-label="每日复习次数" tabIndex={0}>
+                            <div className="stats-heatmap-cells" role="list">
+                              {heatmap.map((day) => (
+                                <span
+                                  key={day.date}
+                                  role="listitem"
+                                  aria-label={`${formatDateLabel(day.date)}，${day.count} 次`}
+                                  title={`${formatDateLabel(day.date)} · ${day.count} 次`}
+                                  style={day.count ? {
+                                    background: `color-mix(in srgb, var(--ui-accent-solid) ${Math.min(100, 25 + day.count * 12)}%, var(--ui-surface-inset))`,
+                                  } : undefined}
+                                />
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </details>
                     </div>
                   )}
+                </>
+              )}
+
+              {statsTab === "knowledge" && (
+                <div className="stats-knowledge stats-grid">
+                  <section className="stats-panel stats-hero stats-library" aria-labelledby="stats-library-title">
+                    <header className="stats-heading">
+                      <h2 id="stats-library-title">知识条目</h2>
+                      <BookMarked size={19} strokeWidth={1.75} aria-hidden="true" />
+                    </header>
+                    <div className="stats-hero-value">
+                      {knowledgeSummary && <strong>{knowledgeSummary.total.toLocaleString()}<small>条</small></strong>}
+                      <Button variant="primary" onClick={() => onNavigate("knowledge")}>
+                        打开知识库 <ChevronRight size={16} aria-hidden="true" />
+                      </Button>
+                    </div>
+                    {knowledgeSummaryQuery.isError && (
+                      <InlineError
+                        message={knowledgeSummary ? "当前显示上次读取的知识统计。" : "知识统计读取失败。"}
+                        onRetry={() => knowledgeSummaryQuery.refetch()}
+                      />
+                    )}
+                    {knowledgeSummary ? (
+                      <div className="stats-metric-strip">
+                        <Metric label="待确认" value={knowledgeSummary.draft} />
+                        <Metric label="已沉淀" value={knowledgeSummary.confirmed} />
+                        <Metric label="已过时" value={knowledgeSummary.outdated} />
+                      </div>
+                    ) : knowledgeSummaryQuery.isPending ? (
+                      <LoadingState label="正在读取知识统计…" rows={1} />
+                    ) : null}
+                  </section>
+                  {knowledgeSummary && (
+                    <section className="stats-panel stats-quality" aria-labelledby="stats-quality-title">
+                      <header className="stats-heading">
+                        <h2 id="stats-quality-title">按需完善</h2>
+                        <span className="stats-caption">以下条件可能重叠</span>
+                      </header>
+                      <div className="stats-quality-list">
+                        {knowledgeQualityOptions.map(({ key, label, icon: Icon }) => (
+                          <Button key={key} variant="ghost" onClick={() => onOpenKnowledgeQuality(key)}>
+                            <Icon size={17} strokeWidth={1.75} aria-hidden="true" />
+                            <span>{label}{key === "missing_source" ? "（来源可选）" : ""}</span>
+                            <strong>{knowledgeSummary[key].toLocaleString()}</strong>
+                            <ChevronRight size={16} aria-hidden="true" />
+                          </Button>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+                  <WeeklyReuse />
                 </div>
               )}
-            </div>
+
+              {statsTab === "generate" && (
+                <>
+                  <header className="stats-heading stats-generation-heading" tabIndex={-1} ref={generationHeading}>
+                    <div>
+                      <h2>周期回顾</h2>
+                      <p>根据所选周期生成独立草稿，保留原始记录。</p>
+                    </div>
+                    <Button onClick={() => onNavigate("reviews")}>
+                      复盘库 <ChevronRight size={16} aria-hidden="true" />
+                    </Button>
+                  </header>
+                  <InlineError message={reviewError} />
+                  <div className="stats-generation stats-grid">
+                    <ReviewPanel
+                      title="周复盘"
+                      kind="weekly"
+                      periodLabel={formatDateRange(selectedWeekBounds.first, selectedWeekBounds.last)}
+                      periodControls={
+                        <DatePickerPopover
+                          className="stats-week-picker"
+                          value={reviewWeekDate}
+                          onChange={setReviewWeekDate}
+                          label="选择一周"
+                        />
+                      }
+                      sourceSummary={weekReady && weekReview
+                        ? `${weekReview.days_written} 天记录 · ${weekReview.total_words.toLocaleString()} 字`
+                        : reviewError ? "本周记录暂不可用" : "正在读取本周记录…"}
+                      reviews={weeklyReviews}
+                      selectedReview={selectedWeeklyReview}
+                      generating={generatingKind === "weekly"}
+                      generationDisabled={generatingKind !== null || !weekReady}
+                      generationStep={generationStep}
+                      onGenerate={() => generateAiReview("weekly")}
+                    />
+                    <ReviewPanel
+                      title="月复盘"
+                      kind="monthly"
+                      periodLabel={formatMonthLabel(year, month)}
+                      sourceSummary="优先使用已确认的周复盘，并补充未覆盖的记录。"
+                      reviews={monthlyReviews}
+                      selectedReview={selectedMonthlyReview}
+                      generating={generatingKind === "monthly"}
+                      generationDisabled={generatingKind !== null}
+                      generationStep={generationStep}
+                      onGenerate={() => generateAiReview("monthly")}
+                    />
+                    {weekReady && weekReview && (missingDays.length > 0 || weekReview.top_terms.length > 0) && (
+                      <div className="stats-panel stats-week-details">
+                        {missingDays.length > 0 && (
+                          <details className="stats-disclosure stats-missing-days">
+                            <summary>本周未记录 · {missingDays.length} 天<ChevronRight size={16} aria-hidden="true" /></summary>
+                            <ul>
+                              {missingDays.map((date) => (
+                                <li key={date}>
+                                  <time dateTime={date}>{formatDateLabel(date)}</time>
+                                  <Button variant="ghost" onClick={() => onEditDate(date)}>补写</Button>
+                                  <Button variant="ghost" onClick={(event) => openMissingExemption(date, event.currentTarget)}>
+                                    日期状态
+                                  </Button>
+                                </li>
+                              ))}
+                            </ul>
+                          </details>
+                        )}
+                        {weekReview.top_terms.length > 0 && (
+                          <div className="stats-week-terms">
+                            <h3>本周关键词</h3>
+                            <div>
+                              {weekReview.top_terms.slice(0, 10).map((item) => (
+                                <Button key={item.term} onClick={() => onSearchTerm(item.term)}>
+                                  {item.term}<small>{item.count}</small>
+                                </Button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+            </>
           )}
-        </>
-      )}
+        </TabsContent>
+      </Tabs>
       <Dialog.Root
         open={!!dayActionTarget}
         onOpenChange={(open) => {
@@ -1251,9 +1102,21 @@ export default function StatsPage({
         }}
       >
         <Dialog.Portal>
-          <Dialog.Overlay className="ui-overlay fixed inset-0 z-50 data-[state=open]:animate-fade-in md:hidden" />
+          <Dialog.Overlay className="ui-overlay fixed inset-0 z-50 data-[state=open]:animate-fade-in" />
           {dayActionTarget && (
-            <Dialog.Content className="ui-modal-surface fixed inset-x-0 bottom-0 z-[51] rounded-t-2xl border-t p-4 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] outline-hidden data-[state=open]:animate-slide-up md:hidden">
+            <Dialog.Content
+              className="ui-modal-surface stats-dialog stats-day-sheet"
+              onCloseAutoFocus={(event) => {
+                const target = pendingExemption.current;
+                pendingExemption.current = null;
+                if (target) {
+                  event.preventDefault();
+                  openExemptionMenu(target, calendarDialogOpener.current);
+                } else {
+                  restoreCalendarFocus(event);
+                }
+              }}
+            >
               <div
                 className="ui-sheet-grabber mx-auto mb-3 h-1 w-10 rounded-full"
                 aria-hidden="true"
@@ -1264,67 +1127,45 @@ export default function StatsPage({
                     日期操作
                   </Dialog.Title>
                   <Dialog.Description className="mt-1 text-xs leading-5 text-[var(--ui-text-muted)]">
-                    {formatDateLabel(dayActionTarget.date)} · 选择要执行的操作
+                    {formatDateLabel(dayActionTarget.date)}
                   </Dialog.Description>
                 </div>
                 <Dialog.Close asChild>
-                  <button
-                    type="button"
-                    className="ui-icon-button h-9 w-9"
-                    aria-label="关闭日期操作"
-                  >
-                    <span aria-hidden="true">×</span>
-                  </button>
+                  <IconButton variant="ghost" label="关闭日期操作">
+                    <X size={18} aria-hidden="true" />
+                  </IconButton>
                 </Dialog.Close>
               </div>
               <div className="grid gap-2">
-                <button
-                  type="button"
+                <Button
                   onClick={() => {
                     const target = dayActionTarget;
+                    calendarDialogOpener.current = null;
                     setDayActionTarget(null);
                     onEditDate(target.date);
                   }}
-                  className="ui-button-secondary min-h-12 justify-start px-4 text-sm"
+                  className="justify-start"
                 >
                   <PencilLine
                     size={17}
                     className="text-[var(--ui-accent-text)]"
                   />
-                  <span className="flex flex-col items-start">
-                    <span className="font-semibold">编辑记录</span>
-                    <span className="mt-0.5 text-xs font-normal text-[var(--ui-text-subtle)]">
-                      {dayActionTarget.has_article
-                        ? "打开这一天的总结"
-                        : "补写这一天的总结"}
-                    </span>
-                  </span>
-                </button>
+                  {dayActionTarget.has_article ? "编辑记录" : "补写记录"}
+                </Button>
                 {!dayActionTarget.has_article && (
-                  <button
-                    type="button"
+                  <Button
                     onClick={() => {
-                      const target = dayActionTarget;
+                      pendingExemption.current = dayActionTarget;
                       setDayActionTarget(null);
-                      openExemptionMenu(target);
                     }}
-                    className="ui-button-secondary min-h-12 justify-start px-4 text-sm"
+                    className="justify-start"
                   >
                     <ShieldCheck
                       size={17}
                       className="text-[var(--ui-warning-text)]"
                     />
-                    <span className="flex flex-col items-start">
-                      <span className="font-semibold">
-                        {dayActionTarget.exemption
-                          ? "编辑日期状态"
-                          : "设置日期状态"}
-                      </span>
-                      <span className="mt-0.5 text-xs font-normal text-[var(--ui-text-subtle)]">
-                        选择请假、休息、生病或出差
-                      </span>
-                    </span>
-                  </button>
+                    {dayActionTarget.exemption ? "编辑日期状态" : "设置日期状态"}
+                  </Button>
                 )}
               </div>
             </Dialog.Content>
@@ -1341,14 +1182,16 @@ export default function StatsPage({
         <Dialog.Portal>
           <Dialog.Overlay className="ui-overlay fixed inset-0 z-50 data-[state=open]:animate-fade-in" />
           {exemptionTarget && (
-            <Dialog.Content className="ui-modal-surface fixed inset-x-3 bottom-3 z-[51] max-h-[min(90dvh,560px)] overflow-y-auto p-4 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] outline-hidden data-[state=open]:animate-fade-in sm:left-1/2 sm:right-auto sm:top-1/2 sm:bottom-auto sm:w-[calc(100%-1.5rem)] sm:max-w-sm sm:-translate-x-1/2 sm:-translate-y-1/2">
+            <Dialog.Content
+              className="ui-modal-surface stats-dialog"
+              onCloseAutoFocus={restoreCalendarFocus}
+            >
               <div className="mb-3">
-                <Dialog.Title className="text-sm font-semibold text-[var(--ui-text)]">
+                <Dialog.Title className="text-base font-semibold text-[var(--ui-text)]">
                   日期状态
                 </Dialog.Title>
-                <Dialog.Description className="mt-0.5 text-xs text-[var(--ui-text-muted)]">
-                  {formatDateLabel(exemptionTarget.date)} ·
-                  选择一个状态；这一天不算记录，但不会打断连续覆盖。
+                <Dialog.Description className="mt-1 text-sm text-[var(--ui-text-muted)]">
+                  {formatDateLabel(exemptionTarget.date)} · 设置状态后计入连续覆盖。
                 </Dialog.Description>
               </div>
               <label
@@ -1378,20 +1221,16 @@ export default function StatsPage({
                   const ReasonIcon = getExemptionIcon(reason);
                   const selected = exemptionTarget.exemption?.reason === reason;
                   return (
-                    <button
+                    <Button
                       key={reason}
-                      type="button"
                       disabled={savingExemption}
                       onClick={() => saveExemption(reason)}
                       aria-pressed={selected}
-                      className={[
-                        "inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border text-sm font-semibold transition-colors disabled:opacity-60",
-                        selected ? tone.solid : tone.option,
-                      ].join(" ")}
+                      className={`stats-reason ${selected ? tone.solid : tone.option}`}
                     >
                       <ReasonIcon size={15} />
                       {reason}
-                    </button>
+                    </Button>
                   );
                 })}
               </div>
@@ -1402,23 +1241,16 @@ export default function StatsPage({
               )}
               <div className="mt-4 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
                 <Dialog.Close asChild>
-                  <button
-                    type="button"
-                    disabled={savingExemption}
-                    className="ui-button-secondary h-10 px-4 text-sm"
-                  >
-                    取消
-                  </button>
+                  <Button disabled={savingExemption}>取消</Button>
                 </Dialog.Close>
                 {exemptionTarget.exemption && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="danger"
                     onClick={clearExemption}
                     disabled={savingExemption}
-                    className="ui-button-danger h-10 px-4 text-sm disabled:opacity-60"
                   >
                     清除原因
-                  </button>
+                  </Button>
                 )}
               </div>
             </Dialog.Content>
@@ -1429,29 +1261,25 @@ export default function StatsPage({
   );
 }
 
+
 function StatsLoadingState({ monthLabel }: { monthLabel: string }) {
   return (
-    <div
-      className="ui-panel-muted flex min-h-[240px] flex-col items-center justify-center rounded-2xl px-6 py-10 text-center"
-      role="status"
-      aria-live="polite"
-    >
-      <span className="ui-status-accent inline-flex h-11 w-11 items-center justify-center rounded-2xl">
-        <LoaderCircle size={21} className="animate-spin" />
-      </span>
-      <h2 className="mt-4 text-sm font-semibold text-[var(--ui-text)]">
-        正在加载统计
-      </h2>
-      <p className="mt-1.5 max-w-sm text-xs leading-5 text-[var(--ui-text-subtle)]">
-        正在同步 {monthLabel} 的记录、月历和本周复盘。
-      </p>
-      <div
-        className="mt-5 grid w-full max-w-md grid-cols-3 gap-2"
-        aria-hidden="true"
-      >
-        <span className="ui-skeleton h-2 rounded-full" />
-        <span className="ui-skeleton h-2 rounded-full" />
-        <span className="ui-skeleton h-2 rounded-full" />
+    <div role="status" aria-live="polite">
+      <p className="stats-caption">正在读取 {monthLabel} 的统计…</p>
+      <div className="stats-loading-grid stats-grid" aria-hidden="true">
+        <div className="stats-panel">
+          <span className="ui-skeleton h-4 w-24 rounded-full" />
+          <span className="ui-skeleton h-12 w-32 rounded-lg" />
+          <span className="ui-skeleton h-2 w-full rounded-full" />
+        </div>
+        <div className="stats-panel">
+          <span className="ui-skeleton h-4 w-24 rounded-full" />
+          <div className="stats-skeleton-calendar">
+            {Array.from({ length: 28 }, (_, index) => (
+              <span key={index} className="ui-skeleton rounded-md" />
+            ))}
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -1511,122 +1339,84 @@ function StatsErrorState({
 function CalendarDay({
   day,
   isToday,
+  highlighted,
+  mobile,
   onEditDate,
   onOpenDayActions,
   onManageExemption,
 }: {
   day: MonthDayStats;
   isToday: boolean;
+  highlighted: boolean;
+  mobile: boolean;
   onEditDate: (date: string) => void;
-  onOpenDayActions: (day: MonthDayStats) => void;
-  onManageExemption: (day: MonthDayStats) => void;
+  onOpenDayActions: (day: MonthDayStats, origin: HTMLButtonElement) => void;
+  onManageExemption: (day: MonthDayStats, origin: HTMLButtonElement | null) => void;
 }) {
-  const dateNum = Number(day.date.slice(-2));
-  const words = Math.min(100, Math.max(8, Math.round(day.word_count / 8)));
-  const canManageExemption = !day.has_article;
-  const exemptionTone = getExemptionTone(day.exemption?.reason);
-  const ExemptionIcon = day.exemption
-    ? getExemptionIcon(day.exemption.reason)
-    : ShieldCheck;
-  const openExemption = (e: MouseEvent<HTMLElement>) => {
-    if (!canManageExemption) return;
-    e.preventDefault();
-    e.stopPropagation();
-    onManageExemption(day);
-  };
+  const dayButton = useRef<HTMLButtonElement>(null);
+  const label = formatDateLabel(day.date);
+  const exemption = !day.has_article ? day.exemption : null;
+  const tone = getExemptionTone(exemption?.reason);
+  const StatusIcon = getExemptionIcon(exemption?.reason);
+  const status = day.has_article
+    ? `已记录，${day.word_count.toLocaleString()} 字${day.title ? `，${day.title}` : ""}${day.mood ? `，${day.mood}` : ""}`
+    : exemption ? exemption.reason : "未记录";
+  const action = mobile ? "打开日期操作"
+    : day.has_article ? "编辑记录"
+    : exemption ? `编辑${exemption.reason}状态` : "补写记录";
+
   return (
     <div
+      className={`stats-day ${exemption ? tone.option : ""}`}
       data-calendar-cell="day"
-      onContextMenu={openExemption}
-      title={day.title || day.exemption?.reason || formatDateLabel(day.date)}
-      className={[
-        "ui-calendar-cell group relative box-border h-full min-h-0 overflow-hidden rounded-lg text-left",
-        day.has_article
-          ? "ui-calendar-cell-article"
-          : day.exemption
-            ? `${exemptionTone.card} ${exemptionTone.hover}`
-            : "",
-        isToday ? "ui-calendar-cell-today" : "",
-      ].join(" ")}
+      data-date={day.date}
+      data-written={day.has_article || undefined}
+      data-exempt={Boolean(exemption) || undefined}
+      data-today={isToday || undefined}
+      data-highlighted={highlighted || undefined}
+      onContextMenu={day.has_article ? undefined : (event) => {
+        event.preventDefault();
+        onManageExemption(day, dayButton.current);
+      }}
     >
-      <div
-        className="ft-calendar-day-content pointer-events-none absolute inset-0 flex flex-col gap-0.5 p-0.5"
-        aria-hidden="true"
+      <button
+        ref={dayButton}
+        type="button"
+        className="stats-day-main"
+        aria-current={isToday ? "date" : undefined}
+        aria-label={`${label}，${action}，${status}`}
+        title={`${label} · ${status}`}
+        onClick={(event) => {
+          if (mobile) onOpenDayActions(day, event.currentTarget);
+          else if (exemption) onManageExemption(day, event.currentTarget);
+          else onEditDate(day.date);
+        }}
       >
-        <div className="ft-calendar-day-head flex h-5 shrink-0 items-center justify-between gap-1">
-          <span
-            className={[
-              "ui-calendar-date inline-flex h-5 min-w-5 items-center justify-center rounded-md px-1 text-[11px] font-semibold leading-none",
-              day.has_article ? "ui-calendar-date-article" : "",
-            ].join(" ")}
-          >
-            {dateNum}
+        <span className="stats-day-number" aria-hidden="true">{Number(day.date.slice(-2))}</span>
+        {day.has_article && (
+          <>
+            <FileText className="stats-day-icon" size={14} strokeWidth={1.75} aria-hidden="true" />
+            <span className="stats-day-meta" aria-hidden="true">
+              <span>{day.word_count.toLocaleString()} 字</span>
+              {day.mood && <span>{day.mood}</span>}
+            </span>
+          </>
+        )}
+        {exemption && (
+          <span className="stats-day-exemption" aria-hidden="true">
+            <StatusIcon size={13} strokeWidth={1.75} />{exemption.reason}
           </span>
-          {day.has_article ? (
-            <span className="ui-calendar-doc inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md">
-              <FileText size={10} />
-            </span>
-          ) : (
-            <span className="h-5 w-5 shrink-0" />
-          )}
-        </div>
-
-        {day.has_article ? (
-          <div className="ft-calendar-day-footer mt-auto min-w-0">
-            <div className="ui-calendar-meter-track mb-0.5 h-0.5 overflow-hidden rounded-full sm:h-1">
-              <div
-                className="ui-calendar-meter-fill h-full rounded-full"
-                style={{ width: words + "%" }}
-              />
-            </div>
-            <div className="hidden items-center justify-between gap-1 truncate text-[9px] leading-none text-[var(--ui-text-muted)] sm:flex">
-              <span className="truncate">{day.word_count} 字</span>
-              {day.mood && <span className="max-w-[40%] shrink-0 truncate">{day.mood}</span>}
-            </div>
-          </div>
-        ) : day.exemption ? (
-          <div className="ft-calendar-day-status flex min-h-0 flex-1 items-center justify-center px-1">
-            <span className={"inline-flex max-w-full items-center gap-1 truncate rounded-full px-1 py-0.5 text-[10px] font-medium sm:px-1.5 " + exemptionTone.pill}>
-              <ExemptionIcon size={12} />
-              <span className="hidden sm:inline">{day.exemption.reason}</span>
-            </span>
-          </div>
-        ) : null}
-      </div>
-
-      <button
-        type="button"
-        onClick={() =>
-          day.exemption && !day.has_article
-            ? onManageExemption(day)
-            : onEditDate(day.date)
-        }
-        aria-label={`${formatDateLabel(day.date)}，${day.has_article ? "编辑记录" : day.exemption ? `编辑${day.exemption.reason}状态` : "补写记录"}`}
-        className="absolute inset-0 z-10 hidden overflow-hidden rounded-lg text-left focus:outline-hidden focus:ring-2 focus:ring-inset focus:ring-[var(--ui-focus)]/40 md:block"
-      />
-
-      <button
-        type="button"
-        onClick={() => onOpenDayActions(day)}
-        aria-label={`${formatDateLabel(day.date)}，打开日期操作`}
-        className="absolute inset-0 z-10 rounded-lg text-left focus:outline-hidden focus:ring-2 focus:ring-inset focus:ring-[var(--ui-focus)]/40 md:hidden"
-      />
-
-      {canManageExemption && (
-        <button
-          type="button"
-          onClick={openExemption}
-          aria-label={`${formatDateLabel(day.date)} ${day.exemption ? "编辑" : "设置"}日期状态`}
-          title={`${day.exemption ? "编辑" : "设置"}日期状态`}
-          className={[
-            "ui-calendar-action absolute right-1 top-1 z-20 hidden h-5 w-5 items-center justify-center rounded-md transition-colors transition-opacity focus:outline-hidden focus:ring-2 focus:ring-[var(--ui-focus)]/50 sm:inline-flex sm:right-1 sm:top-1",
-            day.exemption
-              ? `${exemptionTone.pill} sm:opacity-100`
-              : "ui-calendar-action-default text-[var(--ui-text-subtle)] sm:opacity-50 sm:hover:opacity-100",
-          ].join(" ")}
+        )}
+      </button>
+      {!day.has_article && !mobile && (
+        <IconButton
+          className="stats-day-action"
+          variant="ghost"
+          label={`${label} ${exemption ? "编辑" : "设置"}日期状态`}
+          onClick={(event) => onManageExemption(day, event.currentTarget)}
         >
-          <ExemptionIcon size={13} />
-        </button>
+          <ShieldCheck size={14} strokeWidth={1.75} aria-hidden="true" />
+        </IconButton>
       )}
     </div>
   );
@@ -1634,47 +1424,15 @@ function CalendarDay({
 
 function getExemptionTone(reason?: string) {
   if (reason === "休息" || reason === "放假") {
-    return {
-      card: "ui-status-success",
-      hover: "hover:shadow-xs",
-      pill: "ui-status-success",
-      note: "text-[var(--ui-success-text)]",
-      bar: "bg-[var(--ui-success-action)]",
-      option: "ui-status-success",
-      solid: "ui-status-success-solid",
-    };
+    return { option: "ui-status-success", solid: "ui-status-success-solid" };
   }
   if (reason === "生病") {
-    return {
-      card: "ui-status-danger",
-      hover: "hover:shadow-xs",
-      pill: "ui-status-danger",
-      note: "text-[var(--ui-danger-text)]",
-      bar: "bg-[var(--ui-danger-action)]",
-      option: "ui-status-danger",
-      solid: "ui-status-danger-solid",
-    };
+    return { option: "ui-status-danger", solid: "ui-status-danger-solid" };
   }
   if (reason === "出差") {
-    return {
-      card: "ui-status-info",
-      hover: "hover:shadow-xs",
-      pill: "ui-status-info",
-      note: "text-[var(--ui-info-text)]",
-      bar: "bg-[var(--ui-info-action)]",
-      option: "ui-status-info",
-      solid: "ui-status-info-solid",
-    };
+    return { option: "ui-status-info", solid: "ui-status-info-solid" };
   }
-  return {
-    card: "ui-status-warning",
-    hover: "hover:shadow-xs",
-    pill: "ui-status-warning",
-    note: "text-[var(--ui-warning-text)]",
-    bar: "bg-[var(--ui-warning-action)]",
-    option: "ui-status-warning",
-    solid: "ui-status-warning-solid",
-  };
+  return { option: "ui-status-warning", solid: "ui-status-warning-solid" };
 }
 
 function getExemptionIcon(reason?: string): LucideIcon {
@@ -1686,196 +1444,78 @@ function getExemptionIcon(reason?: string): LucideIcon {
 }
 
 function ReviewPanel({
-  className = "",
   title,
-  description,
   kind,
   periodLabel,
+  periodControls,
+  sourceSummary,
   reviews,
   selectedReview,
   generating,
   generationDisabled,
-  generationStep = "collecting",
-  estimateLabel,
+  generationStep,
   onGenerate,
-  onOpenLibrary,
 }: {
-  className?: string;
   title: string;
-  description: string;
   kind: ReviewKind;
   periodLabel: string;
+  periodControls?: ReactNode;
+  sourceSummary: string;
   reviews: Review[];
   selectedReview: Review | null;
   generating: boolean;
   generationDisabled: boolean;
-  generationStep?: ReviewGenerationStep;
-  estimateLabel?: string;
+  generationStep: ReviewGenerationStep;
   onGenerate: () => void;
-  onOpenLibrary: () => void;
 }) {
-  const previewContent = selectedReview
-    ? reviewPreview(
-        selectedReview.kind,
-        selectedReview.title,
-        selectedReview.content,
-        360,
-      )
-    : "";
-
+  const Icon = kind === "weekly" ? CalendarRange : LineChart;
   return (
-    <section className={`ui-panel p-4 transition-colors sm:p-4 ${className}`}>
-      {/* Header */}
-      <div className="mb-3 flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h4 className="flex items-center gap-2 text-sm font-bold text-[var(--ui-text)]">
-            {kind === "weekly" ? (
-              <BarChart3 size={16} />
-            ) : (
-              <LineChart size={16} />
-            )}{" "}
-            {title}
-          </h4>
-          <p className="mt-1 line-clamp-2 text-xs leading-5 text-[var(--ui-text-muted)]">
-            {description}
-          </p>
-        </div>
-        {selectedReview && (
-          <span className="ui-status-muted shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium">
-            v{selectedReview.version} · {reviews.length} 版
-          </span>
+    <section className="stats-panel stats-review-panel" data-kind={kind} aria-labelledby={`stats-${kind}-title`}>
+      <header className="stats-heading">
+        <h3 id={`stats-${kind}-title`}><Icon size={18} strokeWidth={1.75} aria-hidden="true" />{title}</h3>
+        {periodControls}
+      </header>
+      <div className="stats-period">
+        <strong>{periodLabel}</strong>
+        <p>{sourceSummary}</p>
+      </div>
+      <div className="stats-review-preview">
+        {selectedReview ? (
+          <>
+            <div className="stats-heading">
+              <h4>{selectedReview.title}</h4>
+              <ReviewStatusPill status={selectedReview.status} />
+            </div>
+            <span className="stats-caption">当前版本 v{selectedReview.version} · 共 {reviews.length} 版</span>
+            <p>{reviewPreview(selectedReview.kind, selectedReview.title, selectedReview.content, 360)}</p>
+          </>
+        ) : (
+          <p className="stats-empty">{reviews.length ? "历史版本可在复盘库查看。" : "这个周期还没有 AI 复盘。"}</p>
         )}
       </div>
-
-      <div className="ui-panel-muted mb-3 rounded-lg px-3 py-2.5">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0">
-            <div className="ui-section-kicker inline-flex items-center gap-1.5">
-              <CalendarRange size={12} /> 生成周期
-            </div>
-            <div className="mt-0.5 truncate text-xs font-semibold text-[var(--ui-text)]">
-              {periodLabel}
+      <div className="stats-actions">
+        <Button variant="primary" loading={generating} disabled={generationDisabled} onClick={onGenerate}>
+          {!generating && <Sparkles size={16} strokeWidth={1.75} aria-hidden="true" />}
+          {generating ? "生成中…" : kind === "weekly" ? "AI 周复盘" : "AI 月复盘"}
+        </Button>
+        {generating && (
+          <div className="stats-generation-progress" role="status">
+            <span>{generationStep === "idle" ? "准备生成" : STEP_LABELS[generationStep]}</span>
+            <div className="stats-meter" aria-hidden="true">
+              <i style={{ width: generationStep === "saving" ? "100%" : generationStep === "requesting" ? "66%" : "33%" }} />
             </div>
           </div>
-        </div>
-      </div>
-
-      {/* Review preview */}
-      {selectedReview ? (
-        <div className="ui-panel-muted mb-3 rounded-lg p-3">
-          <div className="flex items-center justify-between gap-2 mb-2">
-            <span className="truncate text-xs font-medium text-[var(--ui-text-muted)]">
-              {selectedReview.title}
-            </span>
-            <ReviewStatusPill status={selectedReview.status} />
-          </div>
-          <p className="line-clamp-4 break-words text-xs leading-5 text-[var(--ui-text-muted)]">
-            {previewContent}
-          </p>
-        </div>
-      ) : reviews.length > 0 ? (
-        <p className="mb-4 text-xs text-[var(--ui-text-subtle)]">
-          进入复盘库查看历史版本
-        </p>
-      ) : (
-        <p className="mb-4 text-xs text-[var(--ui-text-subtle)]">
-          还没有 AI 复盘版本
-        </p>
-      )}
-
-      {(estimateLabel || generating) && (
-        <div
-          className={`mb-3 min-h-[52px] rounded-lg border px-3 py-2 text-xs leading-5 ${generating ? "ui-status-accent" : "ui-panel-muted text-[var(--ui-text-muted)]"}`}
-        >
-          {generating ? (
-            <>
-              <div className="mb-1.5 flex items-center gap-2 font-medium">
-                <LoaderCircle
-                  size={13}
-                  className="animate-spin text-[var(--ui-accent-text)]"
-                />
-                {generationStep === "idle"
-                  ? "准备生成"
-                  : STEP_LABELS[generationStep]}
-              </div>
-              <div className="h-1.5 overflow-hidden rounded-full bg-[var(--ui-surface-inset)]">
-                <div
-                  className="h-full rounded-full bg-[var(--ui-accent-solid)] transition-all duration-300"
-                  style={{
-                    width:
-                      generationStep === "saving"
-                        ? "100%"
-                        : generationStep === "requesting"
-                          ? "66%"
-                          : "33%",
-                  }}
-                />
-              </div>
-            </>
-          ) : (
-            estimateLabel
-          )}
-        </div>
-      )}
-
-      {/* Action buttons */}
-      <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
-        <button
-          type="button"
-          onClick={onGenerate}
-          disabled={generationDisabled}
-          className="ui-button-primary min-h-11 w-full sm:min-h-10 sm:w-auto"
-        >
-          {generating ? (
-            <LoaderCircle size={14} className="animate-spin" />
-          ) : (
-            <Sparkles size={14} />
-          )}
-          {generating
-            ? "生成中..."
-            : kind === "weekly"
-              ? "AI 周复盘"
-              : "AI 月复盘"}
-        </button>
-        <button
-          type="button"
-          onClick={onOpenLibrary}
-          className="ui-button-secondary min-h-11 w-full px-3 sm:min-h-10 sm:w-auto"
-          title="打开复盘库"
-        >
-          <BookOpenText size={15} />
-          复盘库
-        </button>
+        )}
       </div>
     </section>
   );
 }
 
-function Metric({
-  label,
-  value,
-  unit,
-  note,
-  icon: Icon,
-}: {
-  label: string;
-  value: number;
-  unit?: string;
-  note?: string;
-  icon: LucideIcon;
-}) {
+function Metric({ label, value, unit, note }: { label: string; value: number; unit?: string; note?: string }) {
   return (
-    <div className="ft-metric" title={note}>
-      <div className="ft-metric-top">
-        <span>{label}</span>
-        <span className="ft-metric-icon" aria-hidden="true">
-          <Icon size={14} strokeWidth={1.8} />
-        </span>
-      </div>
-      <strong>
-        {value.toLocaleString()}
-        <small>{unit}</small>
-      </strong>
+    <div className="stats-metric">
+      <span>{label}</span>
+      <strong>{value.toLocaleString()}{unit && <small>{unit}</small>}</strong>
       {note && <p>{note}</p>}
     </div>
   );

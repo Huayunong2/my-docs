@@ -380,6 +380,7 @@ await context.route("**/*", async (route) => {
         ),
       );
     if (path === "/review/heatmap") return send([]);
+    if (path === "/knowledge-reuse") return send({ events: [], total: 0, page: 1, has_more: false, from: "", to: "" });
     if (path === "/ai/summary") {
       if (summaryFail) return send({ error: "Simulated AI failure" }, 500);
       return send({
@@ -746,7 +747,7 @@ async function dragDialog(selector, dx, dy) {
 }
 try {
   for (const [path, selector, name] of [
-    ["/stats?date=2026-09", ".ft-calendar", "stats"],
+    ["/stats?date=2026-09", "[data-calendar-grid=month]", "stats"],
     ["/history", ".history-card", "history"],
     ["/search", ".ft-search-input", "search"],
     ["/today?date=2026-09-22", ".cm-editor", "today"],
@@ -1079,7 +1080,7 @@ try {
     failStatsSnapshot = true;
     const requestStart = requests.length;
     await go("/stats?date=2026-09");
-    await page.locator(".ft-calendar-grid").waitFor();
+    await page.locator("[data-calendar-grid=month]").waitFor();
     await page.getByRole("tab", { name: "记忆复习", exact: true }).click();
     await page.getByText("累计评分", { exact: true }).waitFor();
     const paths = requests.slice(requestStart).map((request) => request.path);
@@ -1091,8 +1092,8 @@ try {
   });
   await check("stats moves redundant sections behind task tabs", async () => {
     await go("/stats?date=2026-09");
-    await page.locator(".ft-calendar-grid").waitFor();
-    assert.equal(await page.locator(".ft-metric").count(), 4);
+    await page.locator("[data-calendar-grid=month]").waitFor();
+    assert.equal(await page.locator(".stats-coverage .stats-metric").count(), 4);
     // September 2026 needs five complete calendar weeks; StatsPage now sizes the grid to that minimum.
     assert.equal(await page.locator("[data-calendar-cell]").count(), 35);
     assert.equal(
@@ -1118,7 +1119,7 @@ try {
       await page.getByRole("button", { name: "上个月", exact: true }).click();
       await page.waitForURL(/date=2026-08/);
       await page.reload();
-      await page.locator(".ft-calendar-grid").waitFor();
+      await page.locator("[data-calendar-grid=month]").waitFor();
       assert.equal(
         await page.locator('[data-calendar-cell="day"]').count(),
         31,
@@ -1126,10 +1127,10 @@ try {
       statsFail = true;
       await page.getByRole("button", { name: "上个月", exact: true }).click();
       await page.getByRole("button", { name: /重试/ }).first().waitFor();
-      assert.equal(await page.locator(".ft-metric").count(), 0);
+      assert.equal(await page.locator(".stats-coverage .stats-metric").count(), 0);
       statsFail = false;
       await page.getByRole("button", { name: /重试/ }).first().click();
-      await page.locator(".ft-metric").first().waitFor();
+      await page.locator(".stats-coverage .stats-metric").first().waitFor();
     },
   );
   await check("desktop record library uses its available width", async () => {
@@ -1146,11 +1147,13 @@ try {
   });
   await check("month navigation icons are not compressed", async () => {
     await go("/stats?date=2026-09");
+    await page.getByRole("button", { name: "上个月", exact: true }).waitFor();
     const icons = await page
-      .locator(".ft-month-nav .shell-icon svg")
+      .locator(".stats-month-controls [aria-label='上个月'] svg, .stats-month-controls [aria-label='下个月'] svg")
       .evaluateAll((items) =>
         items.map((item) => item.getBoundingClientRect().width),
       );
+    assert.equal(icons.length, 2);
     assert(icons.every((width) => width >= 16));
   });
   await check(
@@ -1191,15 +1194,15 @@ try {
     async () => {
       await page.setViewportSize({ width: 360, height: 844 });
       await go("/stats?date=2026-09");
-      await page.locator(".ft-calendar-grid").waitFor();
-      const shown = await page
-        .locator(".ft-calendar-grid .ui-calendar-doc")
-        .evaluateAll(
-          (items) =>
-            items.filter((item) => getComputedStyle(item).display !== "none")
-              .length,
-        );
-      assert.equal(shown, 0);
+      await page.locator("[data-calendar-grid=month]").waitFor();
+      const cells = page.locator("[data-calendar-cell=day][data-written]");
+      assert((await cells.count()) > 0);
+      assert(await cells.evaluateAll(items => items.every(item => {
+        const date = item.querySelector(".stats-day-number").getBoundingClientRect();
+        const icon = item.querySelector(".stats-day-icon").getBoundingClientRect();
+        const cell = item.getBoundingClientRect();
+        return date.bottom <= icon.top && icon.bottom <= cell.bottom && date.top >= cell.top;
+      })), "visible dates and document icons fit each cell without overlapping");
     },
   );
   await check(
