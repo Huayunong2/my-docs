@@ -326,7 +326,7 @@ export default function ExportPanel({
       </Card>
 
       <Card>
-        <SectionTitle desc="选取文件后先核对摘要，确认导入时会创建恢复点。">导入数据</SectionTitle>
+        <div id="settings-import" tabIndex={-1}><SectionTitle desc="选取文件后先核对摘要，确认导入时会创建恢复点。">导入数据</SectionTitle></div>
         {messageScope === "import" && msg && <div className="mb-4"><StatusBox message={msg} tone={tone} /></div>}
         <input ref={fileRef} type="file" accept="application/zip,.zip,application/json,.json" onChange={event => void handleImport(event)} className="hidden" />
         <div className="settings-inline-fields items-center">

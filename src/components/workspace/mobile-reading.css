@@ -82,19 +82,10 @@
   #main-content :is(.ft-result-meta, .ft-result-tags) { gap: 8px; font-size: 12px; line-height: 1.6; }
 
   /* Period recaps: readable previews and a full-height reading surface. */
-  #main-content .rp-period-copy h3 { font-size: 16px; line-height: 1.5; }
-  #main-content .rp-period-copy > p { font-size: 14px; line-height: 1.75; }
-  #main-content :is(.rp-period-meta, .rp-period-footer) { font-size: 12px; line-height: 1.6; }
   .rp-viewer { padding-top: env(safe-area-inset-top, 0px); }
   .rp-viewer .review-viewer-body { padding: 22px 18px; }
   .rp-viewer .review-viewer-body > div { max-width: 40em; }
   .rp-viewer-footer { padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
-
-  /* Analytics, settings and trash stay readable without hiding functions. */
-  #main-content .page-surface-knowledge-trash .knowledge-card-row { align-items: flex-start; gap: 10px; padding: 15px 12px; }
-  #main-content .page-surface-knowledge-trash .knowledge-card-row :is(h2, p) { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
-  #main-content .page-surface-knowledge-trash .knowledge-card-row h2 { font-size: 15px; line-height: 1.5; }
-  #main-content .page-surface-knowledge-trash .knowledge-card-row p { font-size: 14px; line-height: 1.7; }
 }
 
 @media (max-width: 380px) {

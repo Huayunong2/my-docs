@@ -31,13 +31,16 @@ function restoreTaskFocus(origin: HTMLElement | null) {
 
 const isActive = (task: api.AiTaskView) => task.status === "running" || task.status === "queued";
 
+const canRetry = (task: api.AiTaskView) => ["failed", "completed_with_errors", "cancelled"].includes(task.status);
+
 const taskNames: Record<api.AiTaskId, string> = {
   daily_summary: "每日总结",
   knowledge_extract: "知识条目提取",
-  weekly_review: "周回顾",
-  monthly_review: "月回顾",
+  weekly_review: "周复盘",
+  monthly_review: "月复盘",
 };
 const statusNames: Record<string, string> = {
+  queued: "排队中",
   running: "进行中",
   completed: "已完成",
   completed_with_errors: "部分完成",
@@ -85,6 +88,7 @@ export default function AiTaskTray({
     update();
     return () => { media.removeEventListener("change", update); window.visualViewport?.removeEventListener("resize", update); window.visualViewport?.removeEventListener("scroll", update); window.removeEventListener("resize", update); };
   }, []);
+  const [filter, setFilter] = useState<"all" | "active" | "retry">("all");
   const [selected, setSelected] = useState<string | null>(null);
   const [queues, setQueues] = useState<Record<string, CandidateQueue>>({});
   const server = api.getServerUrl();
@@ -107,7 +111,7 @@ export default function AiTaskTray({
     queryKey: ["aiTask", api.getServerUrl(), selected],
     queryFn: () => api.getAiTask(selected!),
     enabled: open && !!selected,
-    refetchInterval: (state) => open && state.state.data?.status === "running" ? 1500 : false,
+    refetchInterval: (state) => open && state.state.data && isActive(state.state.data) ? 1500 : false,
   });
 
   useEffect(() => {
@@ -131,13 +135,16 @@ export default function AiTaskTray({
 
   const tasks = query.data ?? [];
   const task = detail.data || tasks.find((item) => item.id === selected);
-  const running = tasks.filter(isActive).length;
+  const activeTasks = tasks.filter(isActive);
+  const retryTasks = tasks.filter(canRetry);
+  const running = activeTasks.length;
+  const visibleTasks = filter === "active" ? activeTasks : filter === "retry" ? retryTasks : tasks;
   const inputTokens = tasks.reduce((total, item) => total + (item.usage?.prompt_tokens ?? 0), 0);
   const outputTokens = tasks.reduce((total, item) => total + (item.usage?.completion_tokens ?? 0), 0);
   const hasKnownUsage = tasks.some((item) => item.usage !== null);
   const pricedTasks = tasks.filter((item) => item.estimated_cost_cny !== null);
   const estimatedCost = pricedTasks.reduce((total, item) => total + (item.estimated_cost_cny ?? 0), 0);
-  const incompleteUsage = tasks.some((item) => item.status === "running" || !item.usage_complete);
+  const incompleteUsage = tasks.some((item) => isActive(item) || !item.usage_complete);
   const missingPrice = tasks.some((item) => item.usage_complete && item.usage && item.estimated_cost_cny === null);
 
   useEffect(() => { onRunningCountChange(running); }, [running, onRunningCountChange]);
@@ -151,7 +158,7 @@ export default function AiTaskTray({
     if (!anchor) return;
     const rect = anchor.getBoundingClientRect();
     const width = Math.min(452, innerWidth - 24);
-    const height = Math.min(selected ? 660 : 360, innerHeight - 24);
+    const height = Math.min(selected ? 660 : 520, innerHeight - 24);
     const left = Math.min(Math.max(rect.left + rect.width / 2 < innerWidth / 2 ? rect.left : rect.right - width, 12), Math.max(12, innerWidth - width - 12));
     const below = rect.bottom + 12;
     const top = below + height <= innerHeight - 12 ? below : Math.max(12, rect.top - height - 12);
@@ -202,12 +209,12 @@ export default function AiTaskTray({
         >
           <header>
             <div>
-              <Dialog.Title>AI 使用情况</Dialog.Title>
+              <Dialog.Title>AI 用量与任务</Dialog.Title>
               <Dialog.Description id="ai-task-description">
-                今日总结、知识条目提取和周／月回顾会生成后台任务。这里查看来源、进度、结果和供应商用量；任务保留一小时，服务重启后失效。
+                任务保留一小时，服务重启后清空。
               </Dialog.Description>
             </div>
-            <Dialog.Close className="ui-icon-button" aria-label="关闭 AI 使用情况">
+            <Dialog.Close className="ui-icon-button" aria-label="关闭 AI 用量与任务">
               <X size={18} />
             </Dialog.Close>
           </header>
@@ -226,14 +233,24 @@ export default function AiTaskTray({
             ) : query.isPending ? (
               <p className="ko-muted">正在读取最近的 AI 任务…</p>
             ) : !tasks.length ? (
-              <p className="ko-muted">在今日记录使用总结或知识提取，在统计页生成周回顾／月回顾后，相关 AI 任务会显示在这里。</p>
+              <p className="ko-muted">生成总结、复盘或提取知识后，可以在这里查看进度和结果。</p>
             ) : (
               <div className="ko-task-grid">
                 {selected && <button className="ui-button-ghost" onClick={() => setSelected(null)}>返回用量概览</button>}
+                {!selected && (
+                  <div className="ko-task-filters" role="group" aria-label="按任务状态筛选">
+                    <button aria-pressed={filter === "all"} onClick={() => setFilter("all")}>全部 {tasks.length}</button>
+                    <button aria-pressed={filter === "active"} onClick={() => setFilter("active")}>进行中 {running}</button>
+                    <button aria-pressed={filter === "retry"} onClick={() => setFilter("retry")}>可重试 {retryTasks.length}</button>
+                  </div>
+                )}
+                {!selected && !visibleTasks.length && (
+                  <p role="status" className="ko-muted">{filter === "retry" ? "没有需要重试的任务。" : "当前没有进行中的任务。"}</p>
+                )}
                 <nav aria-label="AI 任务列表">
-                  {tasks.map((item) => (
+                  {(selected ? tasks : visibleTasks).map((item) => (
                     <button
-                      className="ko-task-item"
+                      className="ko-task-item" data-status={item.status}
                       aria-current={selected === item.id ? "true" : undefined}
                       key={item.id}
                       onClick={() => { setSelected(item.id); setError(""); }}
@@ -245,7 +262,7 @@ export default function AiTaskTray({
                   ))}
                 </nav>
 
-                <section className="ko-task-detail">
+                {selected && <section className="ko-task-detail">
                   {detail.isError ? (
                     <div className="ui-alert-warn" role="alert"><p>{detail.error instanceof api.ApiError && detail.error.status === 404 ? "此任务已过期或服务已重启，结果无法再读取。请回到原页面重新生成。" : api.getErrorMessage(detail.error)}</p><button className="ui-button-secondary" onClick={() => void detail.refetch()}>重新读取</button></div>
                   ) : selected && detail.isPending ? (
@@ -261,7 +278,7 @@ export default function AiTaskTray({
                       {task.status === "running" && <div className="ko-task-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={task.progress_percent} aria-label="AI 任务进度"><i style={{ width: `${task.progress_percent}%` }} /></div>}
                       <div className="ko-actions">
                         {task.status === "running" && <button className="ui-button-secondary" disabled={actionBusy} onClick={() => void runAction(() => api.cancelAiTask(task.id))}>取消任务</button>}
-                        {["failed", "completed_with_errors", "cancelled"].includes(task.status) && <button className="ui-button-secondary" disabled={actionBusy} onClick={() => void runAction(() => api.retryAiTask(task.id))}><RefreshCw size={14} />重试未完成部分</button>}
+                        {canRetry(task) && <button className="ui-button-secondary" disabled={actionBusy} onClick={() => void runAction(() => api.retryAiTask(task.id))}><RefreshCw size={14} />重试未完成部分</button>}
                       </div>
                       {task.error && <p className="ui-alert-warn" role="alert">{task.error}</p>}
                       <p className="ko-task-usage" role="status">
@@ -295,7 +312,7 @@ export default function AiTaskTray({
                           ) : candidates.length ? (
                             <div className="ko-task-empty"><p>候选知识均已处理或跳过。</p><button className="ui-button-ghost" onClick={() => updateQueue(queue => ({ ...queue, skipped: [], active: 0 }))}>恢复候选列表</button></div>
                           ) : (
-                            <p className="ko-muted">{task.status === "running" ? "正在提取候选知识，已完成部分会陆续显示。" : task.result?.cards?.length ? "本任务的候选知识已处理完成。" : "本任务没有提取到候选知识。"}</p>
+                            <p className="ko-muted">{task.status === "queued" ? "正在排队，轮到后会自动开始提取。" : task.status === "running" ? "正在提取候选知识，已完成部分会陆续显示。" : task.result?.cards?.length ? "本任务的候选知识已处理完成。" : "本任务没有提取到候选知识。"}</p>
                           )}
                         </>
                       ) : task.result?.summary ? (
@@ -310,14 +327,14 @@ export default function AiTaskTray({
                           </div>
                         </>
                       ) : task.result?.content ? (
-                        <><MarkdownContent content={task.result.content} /><Link className="ui-button-secondary" to="/reviews" search={{}} onClick={() => onOpenChange(false)}>打开周期回顾</Link></>
+                        <><MarkdownContent content={task.result.content} /><Link className="ui-button-secondary" to="/reviews" search={{}} onClick={() => onOpenChange(false)}>打开复盘</Link></>
                       ) : (
-                        <p className="ko-muted">任务完成后，总结或周期回顾会显示在这里。</p>
+                        <p className="ko-muted">{isActive(task) ? "任务完成后，总结或复盘会显示在这里。" : "这次任务没有返回正文。"}</p>
                       )}
                     </>
                   )}
                   {error && <p role="alert" className="ui-alert-warn">{error}</p>}
-                </section>
+                </section>}
               </div>
             )}
           </div>

@@ -322,7 +322,7 @@ function ReviewsRoute() {
   const search = useRootSearch();
   const shell = useAppShell();
   const handleQueryChange = useCallback((query: string) => {
-    shell.updateSearch({ q: query || undefined });
+    shell.updateSearch({ q: query || undefined }, true);
   }, [shell.updateSearch]);
   const handleKindChange = useCallback((kind: "all" | "weekly" | "monthly") => {
     shell.updateSearch({ reviewKind: kind === "all" ? undefined : kind });
@@ -340,6 +340,7 @@ function ReviewsRoute() {
       onQueryChange={handleQueryChange}
       onKindChange={handleKindChange}
       onStatusChange={handleStatusChange}
+      onReset={() => shell.updateSearch({ q: undefined, reviewKind: undefined, reviewStatus: undefined })}
     />
   );
 }

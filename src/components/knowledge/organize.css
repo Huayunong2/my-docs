@@ -172,7 +172,7 @@
   border-bottom: 1px solid var(--ui-border);
 }
 .ko-task-dialog[data-expanded="false"] {
-  height: min(360px, calc(100dvh - 24px));
+  height: min(520px, calc(100dvh - 24px));
 }
 .ko-task-dialog > header > div {
   min-width: 0;
@@ -234,7 +234,7 @@
 }
 .ko-task-item strong {
   overflow: hidden;
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 650;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -243,11 +243,47 @@
 .ko-task-item small {
   overflow: hidden;
   color: var(--ui-text-subtle);
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1.5;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.ko-task-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 3px;
+  background: var(--ui-surface-subtle);
+  border-radius: 11px;
+}
+.ko-task-filters button {
+  flex: 1 0 auto;
+  min-height: 40px;
+  color: var(--ui-text-subtle);
+  font-size: 13px;
+  border-radius: 8px;
+}
+.ko-task-filters button[aria-pressed="true"] {
+  background: var(--ui-surface-raised);
+  color: var(--ui-accent-text);
+  font-weight: 640;
+  box-shadow: 0 1px 4px rgb(17 24 39 / .1);
+}
+.ko-task-dialog[data-expanded="false"] .ko-task-grid nav {
+  flex-direction: column;
+  overflow: visible;
+}
+.ko-task-dialog[data-expanded="false"] .ko-task-item {
+  max-width: none;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 5px;
+  padding: 12px;
+  background: var(--ui-surface);
+}
+.ko-task-dialog[data-expanded="false"] .ko-task-item span { grid-area: 2 / 1 / 3 / -1; }
+.ko-task-dialog .ko-task-item:is(:hover,:focus-visible) { border-color: var(--ui-accent-solid); }
+.ko-task-item:is([data-status="running"],[data-status="queued"]) small { color: var(--ui-accent-text); }
+.ko-task-item:is([data-status="failed"],[data-status="completed_with_errors"]) small { color: var(--ui-warning-text); }
 .ko-task-detail {
   min-width: 0;
   overflow: auto;
@@ -269,7 +305,7 @@
 .ko-task-usage {
   margin: 4px 0 0;
   color: var(--ui-text-subtle);
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
@@ -280,9 +316,9 @@
   border-radius: 999px;
   background: var(--ui-surface-subtle);
   color: var(--ui-text-subtle);
-  font-size: 10px;
+  font-size: 12px;
 }
-.ko-task-status[data-status="running"] {
+.ko-task-status:is([data-status="running"],[data-status="queued"]) {
   border-color: var(--ui-selected-border);
   color: var(--ui-accent-text);
 }

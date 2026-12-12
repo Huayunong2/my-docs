@@ -442,7 +442,7 @@ export default function Sidebar(p: SidebarProps) {
               <button onClick={() => { afterClose.current = "palette"; setMoreOpen(false); }}>
                 <Command size={19} /><span>快速跳转</span><ChevronRight size={16} />
               </button>
-              {p.aiRunning && <button onClick={() => { afterClose.current = "ai"; setMoreOpen(false); }}><Sparkles size={19}/><span>AI 用量与任务</span><ChevronRight size={16}/></button>}
+              <button onClick={() => { afterClose.current = "ai"; setMoreOpen(false); }}><Sparkles size={19}/><span>AI 用量与任务{p.aiRunning && " · 进行中"}</span><ChevronRight size={16}/></button>
               <button onClick={() => { document.getElementById("main-content")?.scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }); setMoreOpen(false); }}><ArrowUp size={19}/><span>回到顶部</span></button>
             </div>
             {themeSelector}

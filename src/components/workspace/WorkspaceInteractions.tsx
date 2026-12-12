@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { ArrowUp, Keyboard, X } from "lucide-react";
-import { isInteractionBlocked } from "../../lib/navigationInteractions";
+import { isInteractionBlocked, pageLabels, pageShortcuts } from "../../lib/navigationInteractions";
 import "./interactions.css";
 
 export default function WorkspaceInteractions({
@@ -77,15 +77,13 @@ export default function WorkspaceInteractions({
       document.removeEventListener("scroll", update, true);
     };
   }, []);
-  const shortcuts = [
-    ["快速跳转", `${modifier} K`],
-    ["折叠侧边栏", `${modifier} B`],
-    ["查看快捷键", "?"],
-    ["今日 / 记录 / 搜索", `${modifier} 1 / 2 / 4`],
-    ["统计 / 复盘 / 知识", `${modifier} 5 / 6 / 7`],
-    ["设置 / 复习", `${modifier} 8 / 9`],
-    ["保存当前编辑", `${modifier} S`],
-    ["关闭弹层", "Esc"],
+  const groups = [
+    { title: "页面跳转", items: Object.entries(pageShortcuts).map(([key, page]) => [pageLabels[page], `${modifier} ${key}`]) },
+    { title: "常用操作", items: [
+      ["快速跳转", `${modifier} K`], ["折叠侧边栏", `${modifier} B`],
+      ["保存今日记录", `${modifier} S`], ["查看快捷键", "?"], ["关闭弹层", "Esc"],
+    ] },
+    { title: "复习", items: [["显示答案", "Space / Enter"], ["给答案评分", "1 – 4"]] },
   ];
   return (
     <>
@@ -139,19 +137,22 @@ export default function WorkspaceInteractions({
             <Dialog.Description>
               输入文字时，导航快捷键不会接管编辑操作。
             </Dialog.Description>
-            <dl>
-              {shortcuts.map(([label, keys]) => (
-                <div key={label}>
-                  <dt>{label}</dt>
-                  <dd>
-                    <kbd>{keys}</kbd>
-                  </dd>
-                </div>
+            <div className="ix-groups">
+              {groups.map(group => (
+                <section key={group.title}>
+                  <h3>{group.title}</h3>
+                  <dl>
+                    {group.items.map(([label, keys]) => (
+                      <div key={label}>
+                        <dt>{label}</dt>
+                        <dd><kbd>{keys}</kbd></dd>
+                      </div>
+                    ))}
+                  </dl>
+                </section>
               ))}
-            </dl>
-            <footer>
-              侧边栏支持 ↑ ↓ 选择、Enter 打开；复习时 Space 显示答案，1–4 评分。
-            </footer>
+            </div>
+            <footer>在侧边栏用 ↑ ↓ 移动，按 Enter 打开。</footer>
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>

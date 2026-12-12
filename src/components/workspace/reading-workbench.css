@@ -103,7 +103,7 @@
 
 .markdown-content.prose { display:flow-root; }
 @media (max-width:767px) {
-  #main-content :is(.rp-period-footer button,.history-card-menu) { min-height:44px; }
+  #main-content :is(.history-card-menu) { min-height:44px; }
 }
 .reading-actions-sheet[data-state="closed"] { pointer-events:none; }
 .workbench-split-loading { display:grid; grid-template-columns:32% minmax(0,1fr); gap:16px; width:100%; height:100%; min-height:240px; }
@@ -179,14 +179,6 @@
   :root { --ui-space-section:24px; --ui-space-panel:20px; }
   .ui-select-item { min-height:44px; }
   #main-content { padding-bottom:0; }
-  #main-content .rp-navigation,#main-content .rp-library-heading,#main-content .rp-result-note { display:none; }
-  #main-content .rp-layout { display:block; }
-  #main-content .rp-tools { margin-bottom:20px;gap:12px; }
-  #main-content .rp-filterbar { display:flex;gap:12px;margin-bottom:24px;padding:0;border:0; }
-  #main-content .rp-filterbar>.ui-select-trigger,#main-content .rp-status-filter { flex:1;min-width:0;width:0; }
-  #main-content .rp-status-trigger { width:100%;min-height:44px;padding:10px 12px; }
-  #main-content .rp-archive-heading { margin-top:0; }
-  #main-content .rp-period { margin-top:16px; }
 }
 
 .ui-calendar-grid { grid-template-columns:repeat(7,minmax(0,1fr)); }

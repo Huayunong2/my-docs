@@ -30,7 +30,7 @@ export default function AppearancePanel({
   return (
     <div className="settings-panel-stack">
       <Card className="st-display-preferences">
-        <SectionTitle desc="这些偏好保存在当前设备。">显示偏好</SectionTitle>
+        <SectionTitle>显示偏好</SectionTitle>
         <div className="st-preference-row">
           <div className="st-section-copy">
             <h4>显示模式</h4>
@@ -82,7 +82,7 @@ export default function AppearancePanel({
             <strong>简洁显示</strong>
             <small>在此设备隐藏装饰动画。</small>
           </span>
-          <Checkbox type="checkbox" checked={simple} onChange={event => setSimpleDisplay(event.target.checked)} />
+          <Checkbox id="settings-simple" type="checkbox" checked={simple} onChange={event => setSimpleDisplay(event.target.checked)} />
         </label>
       </Card>
     </div>

@@ -1,4 +1,6 @@
-import { useMobileLayout } from "../lib/useMobileLayout";
+import { Link } from "@tanstack/react-router";
+import { Button, IconButton } from "./ui/button";
+import "./reviews/library.css";
 import { SelectField } from "./ui/select";
 import { Input } from "./ui/reading-surface";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -6,6 +8,8 @@ import * as Dialog from "@radix-ui/react-dialog";
 import {
   BookOpenText,
   ArrowRight,
+  ChevronRight,
+  Link2,
   CalendarDays,
   CheckCircle2,
   ChevronDown,
@@ -39,7 +43,6 @@ import {
   LoadingState,
   useConfirmDialog,
 } from "./ui/Feedback";
-import WorkspaceHeader from "./workspace/WorkspaceHeader";
 import { Tabs, TabsList, TabsTrigger } from "./ui/tabs";
 import {
   Select,
@@ -131,6 +134,7 @@ export default function ReviewsPage({
   onQueryChange,
   onKindChange,
   onStatusChange,
+  onReset,
 }: {
   onNavigate?: (page: Page) => void;
   onEditDate?: (date: string, returnTo?: string) => void;
@@ -140,8 +144,8 @@ export default function ReviewsPage({
   onQueryChange?: (query: string) => void;
   onKindChange?: (kind: KindFilter) => void;
   onStatusChange?: (status: StatusFilter) => void;
-} = {}) {
-  const mobile=useMobileLayout();
+  onReset: () => void;
+}) {
   const [reviews, setReviews] = useState<Review[]>([]);
   const [kindFilter, setKindFilter] = useState<KindFilter>(
     initialKind || "all",
@@ -179,7 +183,6 @@ export default function ReviewsPage({
   const [reviewSummary, setReviewSummary] = useState({
     draftCount: 0,
     confirmedCount: 0,
-    currentMonthWeeklyDrafts: 0,
     latest: "",
   });
   const [sourceModal, setSourceModal] = useState<SourceModalState | null>(null);
@@ -232,7 +235,6 @@ export default function ReviewsPage({
           setReviewSummary({
             draftCount: result.draft_count,
             confirmedCount: result.confirmed_count,
-            currentMonthWeeklyDrafts: result.current_month_weekly_drafts,
             latest: result.latest_generated_at || "",
           });
         }
@@ -312,23 +314,19 @@ export default function ReviewsPage({
     return () => window.cancelAnimationFrame(frame);
   }, [loading]);
 
-  const filtered = reviews;
-
-  const monthGroups = useMemo(() => groupReviewsByMonth(filtered), [filtered]);
-  const summary = useMemo(() => {
-    return {
-      total: totalReviewCount,
-      drafts: reviewSummary.draftCount,
-      confirmed: reviewSummary.confirmedCount,
-      currentMonthWeeklyDrafts: reviewSummary.currentMonthWeeklyDrafts,
-      latest: reviewSummary.latest || "暂无",
-    };
-  }, [reviewSummary, totalReviewCount]);
-
+  const monthGroups = useMemo(() => groupReviewsByMonth(reviews), [reviews]);
+  const nextDraft = reviews.find(review => review.status === "draft");
+  const searchRef = useRef<HTMLInputElement>(null);
   const hasActiveFilters =
     kindFilter !== "all" || statusFilter !== "all" || query.trim().length > 0;
   const visibleMonthGroups = monthGroups.slice(0, visibleMonthCount);
   const canRevealMoreMonths = visibleMonthGroups.length < monthGroups.length;
+
+  const jumpToMonth = (month: string) => {
+    const target = document.getElementById(`review-month-${month}`);
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  };
 
   const changeKind = (value: string) => {
     const next = value as KindFilter;
@@ -346,9 +344,8 @@ export default function ReviewsPage({
     setQuery("");
     setKindFilter("all");
     setStatusFilter("all");
-    onQueryChange?.("");
-    onKindChange?.("all");
-    onStatusChange?.("all");
+    lastSyncedQueryRef.current = "";
+    onReset();
   };
 
   const openEditor = (
@@ -509,7 +506,7 @@ export default function ReviewsPage({
         current: period.latest,
         previous,
         versions: period.versions,
-        partial: hasMoreReviews,
+        partial: hasMoreReviews || !!query.trim() || statusFilter !== "all",
       });
   };
 
@@ -641,25 +638,26 @@ export default function ReviewsPage({
   };
 
   return (
-    <div className="wb-page rp-page">
-      <WorkspaceHeader
-        icon={BookOpenText}
-        title="复盘"
-        actionsLabel="生成"
-        actions={
-          onNavigate && (
-            <button
-              type="button"
-              className="ui-button-primary"
-              onClick={() => onNavigate("stats")}
-              title="前往统计页生成周复盘或月复盘"
-            >
-              <Sparkles size={15} />
-              生成复盘
-            </button>
-          )
-        }
-      />
+    <div className="wb-page recap">
+      <header className="rc-heading">
+        <h1>复盘</h1>
+        <div className="rc-search">
+          <Search size={17} aria-hidden="true" />
+          <Input ref={searchRef} id="review-library-search" type="search"
+            aria-label="搜索复盘标题、正文、周期或模型" placeholder="搜索标题、正文、周期或模型"
+            value={query} onChange={event => setQuery(event.target.value)}
+            onKeyDown={event => { if (event.key === "Escape") setQuery(""); }} />
+          {query && <IconButton label="清除复盘搜索" variant="ghost"
+            onClick={() => { setQuery(""); searchRef.current?.focus(); }}><X size={16}/></IconButton>}
+        </div>
+        <IconButton label="刷新复盘列表" variant="ghost" disabled={loading || refreshing || loadingMore}
+          onClick={() => void loadReviews({ showLoading: false })}>
+          <RefreshCw size={17} className={refreshing ? "animate-spin" : ""} />
+        </IconButton>
+        <Button variant="primary" asChild>
+          <Link to="/stats" search={{ tab: "generate" }}><Sparkles size={16}/>生成复盘</Link>
+        </Button>
+      </header>
       {error && (
         <div className="mb-4 flex flex-col items-start gap-2">
           <InlineError
@@ -674,13 +672,7 @@ export default function ReviewsPage({
           {(errorStatus === 401 || errorStatus === 0) &&
             onNavigate &&
             reviews.length > 0 && (
-              <button
-                type="button"
-                onClick={() => onNavigate("settings")}
-                className="ui-button-secondary h-8 min-h-8 px-3 text-xs"
-              >
-                去连接设置
-              </button>
+              <Link to="/settings" search={{ tab: "connect" }} className="ui-button-secondary h-8 min-h-8 px-3 text-xs">去连接设置</Link>
             )}
         </div>
       )}
@@ -703,169 +695,31 @@ export default function ReviewsPage({
         </div>
       )}
 
-      <div className="rp-layout">
-        <aside className="rp-navigation">
-          <div className="rp-nav-heading">
-            <span className="wb-eyebrow">周期回顾</span>
-            <BookOpenText size={15} />
-          </div>
-          <button
-            type="button"
-            className="rp-nav-item"
-            data-active={statusFilter === "all"}
-            onClick={() => changeStatus("all")}
-          >
-            <Layers3 size={16} />
-            <span>全部版本</span>
-            <b>{summary.total}</b>
-          </button>
-          <button
-            type="button"
-            className="rp-nav-item"
-            data-active={statusFilter === "draft"}
-            onClick={() => changeStatus("draft")}
-          >
-            <FileClock size={16} />
-            <span>待确认草稿</span>
-            <b>{summary.drafts}</b>
-          </button>
-          <button
-            type="button"
-            className="rp-nav-item"
-            data-active={statusFilter === "confirmed"}
-            onClick={() => changeStatus("confirmed")}
-          >
-            <CheckCircle2 size={16} />
-            <span>已确认版本</span>
-            <b>{summary.confirmed}</b>
-          </button>
-          <div className="rp-month-nav">
-            <span className="wb-eyebrow">当前已加载月份</span>
-            {visibleMonthGroups.map((group) => (
-              <button
-                type="button"
-                key={group.month}
-                onClick={() =>
-                  document
-                    .getElementById(`review-month-${group.month}`)
-                    ?.scrollIntoView({
-                      block: "start",
-                      behavior: window.matchMedia(
-                        "(prefers-reduced-motion: reduce)",
-                      ).matches
-                        ? "auto"
-                        : "smooth",
-                    })
-                }
-              >
-                <CalendarDays size={14} />
-                {formatReviewMonth(group.month)}
-                <span>{group.periods.length}</span>
-              </button>
-            ))}
-          </div>
-          <p className="rp-nav-note">
-            保留每次生成的版本。
-            <br />
-            新草稿不会覆盖已确认内容。
-          </p>
-        </aside>
-        <section className="rp-main">
-          <div className="rp-library-heading">
-            <div>
-              <span className="wb-eyebrow">复盘档案</span>
-              <h2>
-                {kindFilter === "weekly"
-                  ? "每周回顾"
-                  : kindFilter === "monthly"
-                    ? "每月回顾"
-                    : "所有周期"}
-              </h2>
-            </div>
-            <span>{loading ? "读取中…" : `${summary.total} 个版本`}</span>
-          </div>
-          <div className="rp-tools">
-            <label className="wb-search">
-              <Search size={16} />
-              <Input
-                id="review-library-search"
-                type="search"
-                aria-label="搜索复盘标题、正文、周期或模型"
-                placeholder="搜索标题、正文或周期"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-              />
-              {query && (
-                <button
-                  type="button"
-                  className="wb-icon-button"
-                  aria-label="清除复盘搜索"
-                  onClick={() => setQuery("")}
-                >
-                  <X size={15} />
-                </button>
-              )}
-            </label>
-            <button
-              type="button"
-              className="wb-icon-button"
-              aria-label="刷新复盘列表"
-              onClick={() => void loadReviews({ showLoading: false })}
-              disabled={loading || refreshing}
-            >
-              <RefreshCw
-                size={16}
-                className={refreshing ? "animate-spin" : ""}
-              />
-            </button>
-          </div>
-          <div className="rp-filterbar">
-            {mobile?<SelectField aria-label="复盘类型" value={kindFilter} onValueChange={value=>changeKind(value as KindFilter)}>
-              <SelectItem value="all">全部周期</SelectItem><SelectItem value="weekly">周复盘</SelectItem><SelectItem value="monthly">月复盘</SelectItem>
-            </SelectField>:<Tabs value={kindFilter} onValueChange={changeKind}>
-              <TabsList aria-label="复盘类型">
-                {(["all", "weekly", "monthly"] as const).map((kind) => (
-                  <TabsTrigger key={kind} value={kind}>
-                    {
-                      { all: "全部周期", weekly: "周复盘", monthly: "月复盘" }[
-                        kind
-                      ]
-                    }
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-            </Tabs>}
-            <div className="rp-status-filter">
-              <label htmlFor="review-status-select" className="sr-only">
-                复盘状态
-              </label>
-              <Select value={statusFilter} onValueChange={changeStatus}>
-                <SelectTrigger
-                  id="review-status-select"
-                  className="rp-status-trigger"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent align="start" sideOffset={6}>
-                  <SelectItem value="all">全部状态</SelectItem>
-                  <SelectItem value="draft">待确认草稿</SelectItem>
-                  <SelectItem value="confirmed">已确认版本</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            {hasActiveFilters && (
-              <button type="button" className="rp-clear" onClick={clearFilters}>
-                清除筛选
-                <X size={12} />
-              </button>
-            )}
-          </div>
-          {!loading && summary.latest !== "暂无" && (
-            <p className="rp-result-note">
-              最近生成 {formatReviewTimestamp(summary.latest)} ·{" "}
-              {hasActiveFilters ? "当前筛选结果" : "按时间归档"}
-            </p>
-          )}
+      <div className="rc-toolbar">
+        <Tabs value={kindFilter} onValueChange={changeKind}>
+          <TabsList aria-label="复盘类型">
+            <TabsTrigger value="all">全部周期</TabsTrigger>
+            <TabsTrigger value="weekly">周复盘</TabsTrigger>
+            <TabsTrigger value="monthly">月复盘</TabsTrigger>
+          </TabsList>
+        </Tabs>
+        <Select value={statusFilter} onValueChange={changeStatus}>
+          <SelectTrigger className="rc-status" aria-label="复盘状态"><SelectValue /></SelectTrigger>
+          <SelectContent align="end">
+            <SelectItem value="all">全部状态</SelectItem>
+            <SelectItem value="draft">待确认</SelectItem>
+            <SelectItem value="confirmed">已确认</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+      {hasActiveFilters && !loading && !!reviews.length && (
+        <div className="rc-results" role="status">
+          找到 {totalReviewCount} 个匹配版本
+          <Button variant="ghost" onClick={clearFilters}>清除筛选 <X size={14}/></Button>
+        </div>
+      )}
+      <div className="rc-layout">
+        <section className="rc-main" aria-label="复盘列表">
           <div className="reviews-content-stage min-w-0 min-h-[320px]">
             {loading ? (
               <LoadingState label="加载复盘..." rows={3} />
@@ -881,7 +735,7 @@ export default function ReviewsPage({
                 }
                 description={
                   error && reviews.length === 0
-                    ? "请检查连接后重试；如果是首次使用，可到设置页确认服务器地址和令牌。"
+                    ? "请检查连接后重试。首次使用时，请先在设置里确认服务器地址和令牌。"
                     : hasActiveFilters
                       ? "当前筛选没有结果，清除筛选后继续浏览。"
                       : "先在统计页生成周复盘或月复盘，生成的版本会保留在这里。"
@@ -914,77 +768,38 @@ export default function ReviewsPage({
                     {!hasActiveFilters &&
                       !(error && reviews.length === 0) &&
                       onNavigate && (
-                        <button
-                          type="button"
-                          onClick={() => onNavigate("stats")}
-                          className="ui-button-primary"
-                        >
-                          <Sparkles size={14} /> 去统计生成
-                        </button>
+                        <Button asChild variant="primary">
+                          <Link to="/stats" search={{ tab: "generate" }}><Sparkles size={14}/>生成第一份复盘</Link>
+                        </Button>
                       )}
                     {error && reviews.length === 0 && onNavigate && (
-                      <button
-                        type="button"
-                        onClick={() => onNavigate("settings")}
-                        className="ui-button-secondary"
-                      >
-                        去连接设置
-                      </button>
+                      <Link to="/settings" search={{ tab: "connect" }} className="ui-button-secondary">去连接设置</Link>
                     )}
                   </div>
                 }
               />
             ) : (
               <>
-                <div className="mb-2 flex items-center justify-between gap-2 px-1 text-[11px] text-[var(--ui-text-subtle)]">
-                  <span>
-                    按月份整理 · 显示 {visibleMonthGroups.length} /{" "}
-                    {monthGroups.length} 个月
-                    {hasMoreReviews &&
-                      ` · 已加载 ${filtered.length} / ${summary.total} 个版本（当前页）`}
-                  </span>
-                  {(canRevealMoreMonths || hasMoreReviews) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (canRevealMoreMonths)
-                          setVisibleMonthCount(
-                            (count) => count + MONTH_PAGE_SIZE,
-                          );
-                        else
-                          void loadReviews({
-                            showLoading: false,
-                            append: true,
-                          });
-                      }}
-                      disabled={loadingMore}
-                      aria-busy={loadingMore}
-                      className="font-semibold text-[var(--ui-accent-text)] hover:underline disabled:cursor-wait disabled:opacity-70"
-                    >
-                      {loadingMore
-                        ? "加载中…"
-                        : canRevealMoreMonths
-                          ? "显示更早月份"
-                          : "加载更早复盘"}
-                    </button>
-                  )}
-                </div>
-                <div className="rp-month-list">
+                <div className="rc-months">
                   {visibleMonthGroups.map((group) => (
                     <section
                       key={group.month}
                       id={`review-month-${group.month}`}
-                      className="rp-month-group"
+                      className="rc-month" tabIndex={-1}
                     >
-                      <div className="mb-3 flex items-center justify-between gap-3">
-                        <h3 className="text-sm font-semibold text-[var(--ui-text)]">
-                          {formatReviewMonth(group.month)}
-                        </h3>
-                        <span className="text-xs text-[var(--ui-text-subtle)]">
-                          {group.periods.length} 个周期
-                        </span>
-                      </div>
-                      <div className="rp-period-list">
+                      <header>
+                        <h2>{formatReviewMonth(group.month)}</h2>
+                        <span>{group.periods.length} 个周期</span>
+                        {visibleMonthGroups.length > 1 && group === visibleMonthGroups[0] && (
+                          <SelectField className="rc-jump" aria-label="跳转到月份" value="" placeholder="跳至月份"
+                            onValueChange={month => requestAnimationFrame(() => jumpToMonth(month))}>
+                            {visibleMonthGroups.map(item => (
+                              <SelectItem key={item.month} value={item.month}>{formatReviewMonth(item.month)}</SelectItem>
+                            ))}
+                          </SelectField>
+                        )}
+                      </header>
+                      <div className="rc-periods">
                         {group.periods.map((period) => (
                           <PeriodCard
                             key={period.key}
@@ -996,7 +811,7 @@ export default function ReviewsPage({
                             onDelete={deleteReview}
                             onOpenSources={openSources}
                             actionInFlight={reviewAction}
-                            partial={hasMoreReviews}
+                            partial={hasMoreReviews || !!query.trim() || statusFilter !== "all"}
                             onCompare={(event) => {
                               compareTriggerRef.current = event.currentTarget;
                               openCompare(period);
@@ -1007,10 +822,61 @@ export default function ReviewsPage({
                     </section>
                   ))}
                 </div>
+                {(canRevealMoreMonths || hasMoreReviews) && (
+                  <Button className="rc-more" loading={loadingMore} onClick={() => {
+                    if (canRevealMoreMonths) setVisibleMonthCount(count => count + MONTH_PAGE_SIZE);
+                    else void loadReviews({ showLoading: false, append: true });
+                  }}>
+                    {canRevealMoreMonths ? "显示更早月份" : `加载更早复盘（${reviews.length} / ${totalReviewCount}）`}
+                    <ChevronDown size={16}/>
+                  </Button>
+                )}
               </>
             )}
           </div>
         </section>
+        {!loading && !!reviews.length && (
+          <aside className="rc-index">
+            <section>
+              <h2>{hasActiveFilters ? "筛选结果" : "版本概览"}</h2>
+              <p className="rc-total"><strong>{totalReviewCount}</strong> 个版本</p>
+              {statusFilter === "all" ? (
+                <>
+                  <div className="rc-balance" aria-hidden="true">
+                    <i style={{ width: `${100 * reviewSummary.confirmedCount / totalReviewCount}%` }} />
+                  </div>
+                  <div className="rc-breakdown">
+                    <button onClick={() => changeStatus("confirmed")}>
+                      <CheckCircle2 size={16} />已确认 <b>{reviewSummary.confirmedCount}</b>
+                    </button>
+                    <button onClick={() => changeStatus("draft")}>
+                      <FileClock size={16} />待确认 <b>{reviewSummary.draftCount}</b>
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <Button variant="ghost" onClick={() => changeStatus("all")}>查看全部状态 <X size={14}/></Button>
+              )}
+              {reviewSummary.latest && <small>最近生成于 {formatReviewTimestamp(reviewSummary.latest)}</small>}
+            </section>
+            {nextDraft && (
+              <button type="button" className="rc-draft" onClick={event => openEditor(nextDraft, event)} disabled={!!reviewAction}>
+                <span><FileClock size={16} />待确认草稿</span>
+                <strong>{nextDraft.title || "未命名复盘"}</strong>
+                <span>查看草稿 <ArrowRight size={15}/></span>
+              </button>
+            )}
+            <nav aria-label="跳转到已加载的月份">
+              <h2>按月查找</h2>
+              {visibleMonthGroups.map(group => (
+                <button key={group.month} type="button" onClick={() => jumpToMonth(group.month)}>
+                  <CalendarDays size={16}/>{formatReviewMonth(group.month)}
+                  <span>{group.periods.length} 个周期</span><ChevronRight size={15}/>
+                </button>
+              ))}
+            </nav>
+          </aside>
+        )}
       </div>
       {editingReview && (
         <ReviewViewerModal
@@ -1104,94 +970,60 @@ function PeriodCard({
       : latest.source_review_ids.length;
   const versionsId = `review-versions-${period.key.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
   return (
-    <article className="wb-panel rp-period" data-kind={period.kind}>
-      <div className="rp-period-main">
-        <div className="rp-period-date">
-          <CalendarDays size={18} />
-          <strong>{period.periodStart.slice(5).replace("-", "/")}</strong>
-          <span>{kindLabel}</span>
-        </div>
-        <div className="rp-period-copy">
-          <div className="rp-period-meta">
-            <ReviewStatusPill status={latest.status} />
-            <span>v{latest.version}</span>
-            <span>
-              {period.periodStart} — {period.periodEnd}
-            </span>
-          </div>
-          <h3>
-            <button
-              type="button"
-              disabled={!!actionInFlight}
-              onClick={(event) => onOpen(latest, event)}
-            >
-              {latest.title || "未命名复盘"}
-              <ArrowRight size={16} />
-            </button>
-          </h3>
-          <p>{previewContent}</p>
-          {confirmedVersion && latest.status === "draft" && (
-            <div className="rp-baseline" role="note">
-              <CheckCircle2 size={13} />
-              已确认基线 v{confirmedVersion.version}；最新 v{latest.version}{" "}
-              仍是草稿。
-            </div>
-          )}
-          <div className="rp-period-footer">
-            <span>{formatReviewTimestamp(latest.generated_at)}</span>
-            {sourceCount > 0 && (
-              <button
-                type="button"
-                disabled={!!actionInFlight}
-                onClick={(event) => onOpenSources(latest, event)}
-              >
-                来源 {sourceCount}{" "}
-                {period.kind === "weekly" ? "篇记录" : "份复盘"}
-              </button>
-            )}
-          </div>
-        </div>
+    <article className="rc-period" data-kind={period.kind}>
+      <div className="rc-book" aria-hidden="true">
+        <BookOpenText size={22} strokeWidth={1.6} />
+        <span>{period.kind === "weekly" ? "周" : "月"}</span>
       </div>
-      <div className="rp-period-actions">
-        <button
-          type="button"
-          disabled={!!actionInFlight}
-          onClick={onToggle}
-          aria-expanded={expanded}
-          aria-controls={versionsId}
-        >
-          <Layers3 size={14} />
-          {partial ? "已加载 " : ""}
-          {period.versions.length} 个版本
-          <ChevronDown size={13} className={expanded ? "rotate-180" : ""} />
-        </button>
-        {period.versions.length > 1 && (
-          <button type="button" disabled={!!actionInFlight} onClick={onCompare}>
-            <GitCompareArrows size={14} />
-            版本对比
+      <div className="rc-copy">
+        <div className="rc-meta">
+          <span>{kindLabel}</span>
+          <time title={`${period.periodStart} 至 ${period.periodEnd}`}>
+            {period.periodStart.slice(5).replace("-", "/")} – {period.periodEnd.slice(5).replace("-", "/")}
+          </time>
+          <ReviewStatusPill status={latest.status} />
+          <span>v{latest.version}</span>
+        </div>
+        <h3>
+          <button type="button" disabled={!!actionInFlight} onClick={event => onOpen(latest, event)}>
+            {latest.title || "未命名复盘"} <ChevronRight size={17}/>
+          </button>
+        </h3>
+        <p>{previewContent}</p>
+        {confirmedVersion && latest.status === "draft" && (
+          <button className="rc-base" disabled={!!actionInFlight} onClick={event => onOpen(confirmedVersion, event)}>
+            <CheckCircle2 size={14}/>查看已确认的 v{confirmedVersion.version}
           </button>
         )}
-        <button
-          type="button"
-          className="rp-read-action"
-          disabled={!!actionInFlight}
-          onClick={(event) => onOpen(latest, event)}
-        >
-          阅读最新版本
-          <ArrowRight size={14} />
-        </button>
+        <div className="rc-actions">
+          <button type="button" disabled={!!actionInFlight} onClick={onToggle}
+            aria-expanded={expanded} aria-controls={expanded ? versionsId : undefined}>
+            <Layers3 size={15} />{partial ? "当前 " : ""}{period.versions.length} 个版本
+            <ChevronDown size={14} className={expanded ? "rotate-180" : ""} />
+          </button>
+          {period.versions.length > 1 && (
+            <button type="button" disabled={!!actionInFlight} onClick={onCompare}>
+              <GitCompareArrows size={15} />版本对比
+            </button>
+          )}
+          {sourceCount > 0 && (
+            <button type="button" disabled={!!actionInFlight} onClick={event => onOpenSources(latest, event)}>
+              <Link2 size={15}/>来源 {sourceCount} {period.kind === "weekly" ? "篇记录" : "份复盘"}
+            </button>
+          )}
+          <time dateTime={latest.generated_at}>{formatReviewTimestamp(latest.generated_at)}</time>
+        </div>
       </div>
       {expanded && (
         <div
           id={versionsId}
-          className="mt-3 space-y-2 border-t border-[var(--ui-border)] pt-3"
+          className="rc-versions"
         >
           {period.versions.map((review) => {
             const itemAction =
               actionInFlight?.id === review.id ? actionInFlight.kind : null;
             return (
-              <div key={review.id} className="ui-panel-muted rounded-lg p-2">
-                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div key={review.id} className="rc-version">
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-xs font-medium text-[var(--ui-text-muted)]">
@@ -1200,12 +1032,7 @@ function PeriodCard({
                       <ReviewStatusPill status={review.status} />
                       {review.id === latest.id && (
                         <span className="ui-status-accent rounded-full px-2 py-0.5 text-[11px] font-medium">
-                          最新
-                        </span>
-                      )}
-                      {review.id === period.confirmed?.id && (
-                        <span className="ui-status-success rounded-full px-2 py-0.5 text-[11px] font-medium">
-                          已确认版本
+                          {partial ? "当前匹配" : "最新"}
                         </span>
                       )}
                       <span className="text-[11px] text-[var(--ui-text-subtle)]">
@@ -1216,47 +1043,22 @@ function PeriodCard({
                       {review.title}
                     </p>
                   </div>
-                  <div className="flex flex-col gap-2 sm:flex-row">
-                    <button
-                      type="button"
-                      onClick={(event) => onOpen(review, event)}
-                      disabled={!!actionInFlight}
-                      className="ui-button-secondary h-8 min-h-11 w-full disabled:cursor-wait sm:min-h-8 sm:w-auto"
-                    >
-                      查看/编辑
-                    </button>
+                  <div className="rc-version-buttons">
+                    <Button size="small" onClick={event => onOpen(review, event)} disabled={!!actionInFlight}>
+                      查看与编辑
+                    </Button>
                     {review.status !== "confirmed" && (
-                      <button
-                        type="button"
-                        onClick={() => void onConfirm(review)}
-                        disabled={!!actionInFlight}
-                        aria-busy={itemAction === "confirm"}
-                        className="ui-button-success h-8 min-h-11 w-full px-3 text-xs disabled:cursor-wait sm:min-h-8 sm:w-auto"
-                      >
-                        {itemAction === "confirm" ? (
-                          <LoaderCircle size={13} className="animate-spin" />
-                        ) : (
-                          <CheckCircle2 size={13} />
-                        )}
+                      <Button size="small" variant="success" onClick={() => void onConfirm(review)}
+                        disabled={!!actionInFlight} loading={itemAction === "confirm"}>
+                        {itemAction !== "confirm" && <CheckCircle2 size={14}/>}
                         {itemAction === "confirm" ? "确认中…" : "确认版本"}
-                      </button>
+                      </Button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => void onDelete(review)}
-                      disabled={!!actionInFlight}
-                      aria-busy={itemAction === "delete"}
-                      className="ui-button-danger h-8 min-h-11 w-full disabled:cursor-wait sm:min-h-8 sm:w-auto"
-                    >
-                      {itemAction === "delete" ? (
-                        <LoaderCircle size={13} className="animate-spin" />
-                      ) : (
-                        <Trash2 size={13} />
-                      )}
-                      {itemAction === "delete" ? "删除中…" : "删除"}
-                    </button>
+                    <IconButton variant="ghost" label={`删除 v${review.version}`} onClick={() => void onDelete(review)}
+                      disabled={!!actionInFlight} loading={itemAction === "delete"}>
+                      {itemAction !== "delete" && <Trash2 size={16}/>}
+                    </IconButton>
                   </div>
-                </div>
               </div>
             );
           })}

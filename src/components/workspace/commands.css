@@ -1,0 +1,36 @@
+.ui-modal-surface.cmd-panel {
+  position: fixed;
+  z-index: 50;
+  top: min(12dvh, 110px);
+  left: 50%;
+  translate: -50% 0;
+  width: min(540px, 94vw);
+  padding: 0;
+  border-radius: 18px;
+  overflow: hidden;
+  outline: none;
+}
+.cmd-panel .ui-command-input-row, .cmd-panel .ui-command-item, .cmd-panel footer {
+  display: flex;
+  gap: 13px;
+  align-items: center;
+  padding: 0 16px;
+}
+.cmd-panel .ui-command-input-row { border-bottom: 1px solid var(--ui-border); color: var(--ui-text-subtle); min-height: 62px; }
+.cmd-panel .ui-command-input { flex: 1; min-width: 0; outline: none; background: none; font-size: 16px; color: var(--ui-text); }
+.cmd-panel .ui-command-input-row button { display: grid; place-items: center; width: 40px; height: 44px; }
+.cmd-panel [cmdk-list] { padding: 6px 9px; max-height: min(505px, 78dvh - 115px); overflow-y: auto; scroll-padding-block: 8px; }
+.cmd-panel [cmdk-group-heading] { padding: 12px 15px 6px; color: var(--ui-text-subtle); font-weight: 600; font-size: 12px; }
+.cmd-panel .ui-command-item { min-height: 42px; font-size: 14px; border-radius: 9px; cursor: pointer; }
+.cmd-panel .ui-command-item > :last-child { margin-left: auto; flex-shrink: 0; }
+.cmd-panel kbd { color: var(--ui-text-subtle); font-family: inherit; font-size: 12px; }
+.cmd-panel [data-selected="false"] .cmd-enter { visibility: hidden; }
+.cmd-panel .cmd-full-search { position: sticky; bottom: 0; background: var(--ui-surface-raised); }
+.cmd-panel .cmd-full-search span { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.cmd-panel footer { min-height: 42px; font-size: 12px; color: var(--ui-text-subtle); background: var(--ui-surface-soft); border-top: 1px solid var(--ui-border); }
+@media (max-width: 767px) {
+  .ui-modal-surface.cmd-panel { top: max(12px, env(safe-area-inset-top)); }
+  .cmd-panel footer { display: none; }
+  .cmd-panel .ui-command-item { min-height: 46px; }
+  .cmd-panel [cmdk-list] { max-height: min(48dvh, 420px); }
+}

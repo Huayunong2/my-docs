@@ -198,14 +198,6 @@
   #main-content .ft-tabs [role="tablist"], #main-content .history-tabs { border-radius: 999px; background: var(--ui-surface-subtle); padding: 4px; border: 0; }
   #main-content .ft-tabs [role="tab"], #main-content .history-tab { border-radius: 999px; border: 0; min-height: 42px; }
   #main-content .ft-tabs [role="tab"][data-state="active"] { background: var(--ui-surface); box-shadow: 0 3px 10px rgb(39 70 53 / .06); }
-  #main-content .rp-navigation { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 0 16px; }
-  #main-content .rp-nav-heading, #main-content .rp-month-nav, #main-content .rp-nav-note { display: none; }
-  #main-content .rp-nav-item { width: auto; flex: 1; min-height: 44px; border-radius: 999px; padding-inline: 10px; font-size: 11px; gap: 5px; }
-  #main-content .rp-nav-item b { font-size: 10px; }
-  #main-content .rp-library-heading .wb-eyebrow { display: none; }
-  #main-content .rp-period-copy h3 { font-size: 18px; line-height: 1.55; }
-  #main-content .rp-period-copy > p { line-height: 1.9; }
-  #main-content .rp-period-footer { border-color: var(--ui-border); }
 
   .article-detail-surface.ui-modal-surface { width: 100%; max-height: calc(100dvh - 20px); border-radius: 26px 26px 0 0; }
   .article-detail-header { padding: 18px 20px; }

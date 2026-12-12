@@ -11,15 +11,12 @@ export const pageShortcuts: Record<string, Page> = {
   "8": "settings",
   "9": "review",
 };
-export const shortcutForPage: Partial<Record<Page, string>> = {
-  today: "1",
-  history: "2",
-  search: "4",
-  stats: "5",
-  reviews: "6",
-  knowledge: "7",
-  settings: "8",
-  review: "9",
+export const shortcutForPage: Partial<Record<Page, string>> = Object.fromEntries(
+  Object.entries(pageShortcuts).map(([key, page]) => [page, key]),
+);
+export const pageLabels: Record<Page, string> = {
+  today: "今日", history: "记录", archive: "记录月历", search: "搜索",
+  stats: "统计", reviews: "复盘", knowledge: "知识", settings: "设置", review: "复习",
 };
 export function navigationIndex(
   key: string,

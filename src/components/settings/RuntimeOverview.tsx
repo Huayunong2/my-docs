@@ -26,7 +26,7 @@ export default function RuntimeOverview({ serverUrl }: { serverUrl: string }) {
 
   return (
     <Card className="runtime-overview">
-      <div className="settings-section-header">
+      <div className="settings-section-header" id="settings-runtime" tabIndex={-1}>
         <SectionTitle desc="使用此设备当前保存的连接。">运行概览</SectionTitle>
         <Button size="small" variant="ghost" disabled={query.isFetching} onClick={() => void query.refetch()}>
           <RefreshCw size={16} aria-hidden="true" className={query.isFetching ? "animate-spin" : ""} />

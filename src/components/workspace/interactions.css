@@ -90,7 +90,7 @@
   left: 50%;
   top: 50%;
   translate: -50% -50%;
-  width: min(470px, calc(100vw - 32px));
+  width: min(580px, calc(100vw - 32px));
   max-height: calc(100dvh - 32px);
   overflow-y: auto;
   z-index: 81;
@@ -122,15 +122,23 @@
   line-height: 1.7;
   margin-top: 8px;
 }
-.ix-shortcut-dialog dl {
-  margin-top: 18px;
+.ix-groups {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px 32px;
+  margin-top: 22px;
+}
+.ix-groups section:first-child { grid-row: span 2; }
+.ix-groups h3 { color: var(--ui-accent-text); font-weight: 650; font-size: 13px; margin-bottom: 5px; }
+@media (max-width: 520px) {
+  .ix-groups { grid-template-columns: 1fr; }
 }
 .ix-shortcut-dialog dl > div {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  padding: 12px 1px;
+  padding: 10px 1px;
   border-bottom: 1px solid var(--ui-border);
   font-size: 12px;
 }
@@ -224,7 +232,7 @@
   }
   .ix-shortcut-dialog dl > div {
     gap: 8px;
-    font-size: 11px;
+    font-size: 13px;
   }
   .ix-shortcut-dialog kbd {
     font-size: 10px;

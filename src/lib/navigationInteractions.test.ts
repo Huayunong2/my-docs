@@ -19,6 +19,7 @@ describe("workspace keyboard interactions", () => {
     expect(navigationIndex("ArrowDown", 0, 0)).toBeNull();
   });
   it("shortcut hints agree with the actual global map", () => {
+    expect(shortcutForPage.archive).toBe("3");
     for (const [page, key] of Object.entries(shortcutForPage))
       expect(pageShortcuts[key]).toBe(page);
   });

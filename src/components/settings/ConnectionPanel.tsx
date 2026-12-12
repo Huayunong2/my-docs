@@ -163,6 +163,12 @@ export default function ConnectionPanel({
           </div>
           {feedbackFor("form")}
           <div className="settings-form-actions">
+            {isDirty && <SecondaryBtn disabled={busy !== null} onClick={() => {
+              setServerUrl(saved.url);
+              setToken(saved.token);
+              setShowToken(false);
+              setFeedback(null);
+            }}>放弃修改</SecondaryBtn>}
             <SecondaryBtn onClick={() => void testConnection(false)} loading={busy === "test"} disabled={busy !== null}>
               {busy === "test" ? "测试中…" : "仅测试连接"}
             </SecondaryBtn>

@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type KeyboardEvent, type ReactNode } from "react";
 import { useBlocker } from "@tanstack/react-router";
-import { Brain, ChevronRight, DatabaseBackup, Palette, Plug, Search, Settings, Sparkles, X } from "lucide-react";
+import { Brain, ChevronRight, DatabaseBackup, Palette, Plug, Search, Sparkles, X } from "lucide-react";
 import { readLocalStorage, readSessionStorage, removeSessionStorage, writeLocalStorage } from "../lib/storage";
 import { useMobileLayout } from "../lib/useMobileLayout";
-import { useWideLayout } from "../lib/useWideLayout";
 import AIPanel from "./settings/AIPanel";
 import AppearancePanel from "./settings/AppearancePanel";
 import ConnectionPanel from "./settings/ConnectionPanel";
@@ -12,20 +11,31 @@ import ReviewSettingsPanel from "./settings/ReviewSettingsPanel";
 import { IconButton } from "./ui/button";
 import { useConfirmDialog } from "./ui/Feedback";
 import { Input } from "./ui/reading-surface";
-import { SelectField, SelectItem } from "./ui/select";
-import WorkspaceHeader from "./workspace/WorkspaceHeader";
 import "./settings/settings.css";
 
 const categories = [
-  { id: "connect", label: "连接服务", icon: Plug, description: "管理此设备访问服务器的方式。", keywords: "服务器 地址 令牌 token 网络 诊断 运行概览" },
-  { id: "appearance", label: "外观", icon: Palette, description: "调整主题、强调色和显示效果。", keywords: "主题 颜色 简洁显示 深色 浅色 系统" },
-  { id: "review", label: "复习计划", icon: Brain, description: "自定每天的新题配额和每轮的题量。", keywords: "FSRS 新题 队列 每天 上限 记忆" },
-  { id: "ai", label: "AI 配置", icon: Sparkles, description: "管理模型服务和各任务使用的模型。", keywords: "模型 API Key 服务商 路由 档案 测试" },
-  { id: "data", label: "备份与迁移", icon: DatabaseBackup, description: "用快照保护服务器数据，或通过文件转移内容。", keywords: "导入 导出 恢复 备份 迁移 数据库 ZIP JSON Markdown" },
+  { id: "connect", label: "连接服务", short: "连接", icon: Plug, description: "管理此设备使用的服务器，检查连接与运行状态。" },
+  { id: "appearance", label: "外观", short: "外观", icon: Palette, description: "主题与颜色即时生效，只保存在当前设备。" },
+  { id: "review", label: "复习计划", short: "复习", icon: Brain, description: "每天先安排到期题，再按上限补充新题。" },
+  { id: "ai", label: "AI 配置", short: "AI", icon: Sparkles, description: "设置服务商，为不同任务选择模型并测试连接。" },
+  { id: "data", label: "备份与迁移", short: "数据", icon: DatabaseBackup, description: "用快照恢复服务器数据，或通过文件导入和导出内容。" },
 ] as const;
 
 type Tab = typeof categories[number]["id"];
 type TabRequest = Tab | "export";
+const destinations: { tab: TabRequest; label: string; keywords: string; target?: string }[] = [
+  { tab: "connect", label: "服务器地址与访问令牌", keywords: "连接 服务 token 网络 api", target: "server-url" },
+  { tab: "connect", label: "运行概览与诊断", keywords: "服务器 磁盘 数据库 完整性", target: "settings-runtime" },
+  { tab: "appearance", label: "显示模式与强调色", keywords: "外观 深色 浅色 系统 颜色 主题" },
+  { tab: "appearance", label: "简洁显示", keywords: "动画 装饰", target: "settings-simple" },
+  { tab: "review", label: "每日新题与每轮题量", keywords: "复习计划 队列 上限 配额 FSRS 记忆" },
+  { tab: "ai", label: "模型服务与 API Key", keywords: "服务商 地址 密钥 配置" },
+  { tab: "ai", label: "任务路由与模型档案", keywords: "每日总结 周复盘 月复盘 知识提取", target: "settings-routing" },
+  { tab: "ai", label: "测试 AI 连接", keywords: "模型 测试", target: "ai-test-content" },
+  { tab: "data", label: "备份与恢复", keywords: "快照 数据库 下载" },
+  { tab: "export", label: "导出与迁移", keywords: "文件 数据 ZIP JSON Markdown" },
+  { tab: "export", label: "导入数据", keywords: "恢复 文件 JSON Markdown", target: "settings-import" },
+];
 const settingsTabStorageKey = "daily-summary-settings-tab";
 
 function resolveTab(value?: string | null): Tab | undefined {
@@ -46,7 +56,7 @@ export default function SettingsPage({
   ...appearance
 }: SettingsPageProps) {
   const mobile = useMobileLayout();
-  const wide = useWideLayout();
+  const [jump, setJump] = useState<typeof destinations[number] | null>(null);
   const [fallbackTab] = useState(() =>
     resolveTab(readSessionStorage(settingsTabStorageKey)) ??
     resolveTab(readLocalStorage(settingsTabStorageKey)) ?? "connect",
@@ -91,26 +101,36 @@ export default function SettingsPage({
   }, []);
 
   const query = search.trim().toLowerCase();
-  const matched = categories.filter(({ label, keywords }) =>
-    query.split(/\s+/).every(word => `${label} ${keywords}`.toLowerCase().includes(word))
-  );
+  const matched = destinations.filter(({ tab, label, keywords }) => {
+    const name = categories.find(item => item.id === resolveTab(tab))?.label;
+    return query.split(/\s+/).every(word => `${name} ${label} ${keywords}`.toLowerCase().includes(word));
+  });
 
-  const selectCategory = (next: Tab) => {
+  const selectCategory = (next: TabRequest) => {
     setSearch("");
-    if (next !== tab) onTabChange(next);
+    if (next !== tab || (tab === "data" && requestedTab === "export")) onTabChange(next);
   };
 
-  const openSearchResult = (next: Tab) => {
-    if (next === tab) headingRef.current?.focus();
-    else focusHeading.current = true;
-    selectCategory(next);
+  const openResult = (item: typeof destinations[number]) => {
+    setJump(item);
+    selectCategory(item.tab);
   };
+
+  useLayoutEffect(() => {
+    if (!jump || resolveTab(jump.tab) !== tab ||
+        (tab === "data" && (jump.tab === "export") !== (requestedTab === "export"))) return;
+    const target = (jump.target && document.getElementById(jump.target)) || headingRef.current;
+    if (target instanceof HTMLDetailsElement) target.open = true;
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "center" });
+    setJump(null);
+  }, [jump, requestedTab, tab]);
 
   const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, current: Tab) => {
     const index = categories.findIndex(({ id }) => id === current);
     let next = index;
-    if (event.key === (wide ? "ArrowDown" : "ArrowRight")) next = (index + 1) % categories.length;
-    else if (event.key === (wide ? "ArrowUp" : "ArrowLeft")) next = (index + categories.length - 1) % categories.length;
+    if (event.key === "ArrowRight") next = (index + 1) % categories.length;
+    else if (event.key === "ArrowLeft") next = (index + categories.length - 1) % categories.length;
     else if (event.key === "Home") next = 0;
     else if (event.key === "End") next = categories.length - 1;
     else return;
@@ -141,8 +161,8 @@ export default function SettingsPage({
   const panel = (id: Tab, children: ReactNode) => (
     <div
       id={`settings-panel-${id}`}
-      role={mobile ? "region" : "tabpanel"}
-      aria-labelledby={mobile ? "settings-current-heading" : `settings-tab-${id}`}
+      role="tabpanel"
+      aria-labelledby={`settings-tab-${id}`}
       tabIndex={mobile ? undefined : 0}
       hidden={tab !== id}
       className="st-tab-panel"
@@ -154,87 +174,73 @@ export default function SettingsPage({
   return (
     <div className="wb-page st-page" ref={pageRef}>
       <div className="st-frame">
-        <WorkspaceHeader icon={Settings} title="设置" />
-        <div className="st-layout">
-          <nav className="st-navigation" aria-label="设置分类">
-            {mobile ? (
-              <SelectField aria-label="设置分类" value={tab} onValueChange={value => selectCategory(value as Tab)}>
-                {categories.map(({ id, label, icon: Icon }) => (
-                  <SelectItem key={id} value={id}>
-                    <span className="st-category-option"><Icon size={17} aria-hidden="true" />{label}{dirtyTabs.has(id) ? " · 未保存" : ""}</span>
-                  </SelectItem>
+        <header className="st-top">
+          <h1>设置</h1>
+          <div className="st-finder" onBlur={event => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setSearch("");
+          }} onKeyDown={event => {
+            if (event.nativeEvent.isComposing || !query) return;
+            if (event.key === "Escape") { setSearch(""); searchRef.current?.focus(); return; }
+            if (event.key === "Enter" && event.target === searchRef.current && matched.length) {
+              event.preventDefault();
+              openResult(matched[0]);
+            }
+            if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+            event.preventDefault();
+            const options = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("input, .st-search-results button"));
+            const index = options.indexOf(event.target as HTMLElement);
+            options[(index + (event.key === "ArrowDown" ? 1 : -1) + options.length) % options.length].focus();
+          }}>
+            <div className="st-search">
+              <Search size={17} aria-hidden="true" />
+              <Input ref={searchRef} type="search" value={search} onChange={event => setSearch(event.target.value)}
+                placeholder="搜索设置" aria-label="搜索设置" />
+              {search && <IconButton label="清除设置搜索" variant="ghost" onClick={() => {
+                setSearch(""); searchRef.current?.focus();
+              }}><X size={16}/></IconButton>}
+            </div>
+            {query && (
+              <div className="st-search-results">
+                <p role="status">{matched.length ? `${matched.length} 项设置` : "没找到，试试“主题”或“导出”"}</p>
+                {matched.map(item => (
+                  <button key={item.label} type="button" onMouseDown={event => event.preventDefault()} onClick={() => openResult(item)}>
+                    {item.label}<ChevronRight size={15}/>
+                  </button>
                 ))}
-              </SelectField>
-            ) : (
-              <>
-                <div className="wb-search st-search">
-                  <Search size={16} aria-hidden="true" />
-                  <Input
-                    ref={searchRef}
-                    type="search"
-                    value={search}
-                    onChange={event => setSearch(event.target.value)}
-                    onKeyDown={event => {
-                      if (event.key === "Escape" && search) {
-                        event.stopPropagation();
-                        setSearch("");
-                      }
-                      if (event.key === "Enter" && query && matched.length === 1) {
-                        openSearchResult(matched[0].id);
-                      }
-                    }}
-                    placeholder="搜索设置"
-                    aria-label="搜索设置分类"
-                  />
-                  {search && (
-                    <IconButton label="清除设置搜索" variant="ghost" onClick={() => {
-                      setSearch("");
-                      searchRef.current?.focus();
-                    }}><X size={15} aria-hidden="true" /></IconButton>
-                  )}
-                </div>
-                {query && (
-                  <div className="st-search-results">
-                    <p role="status">{matched.length ? `${matched.length} 个匹配分类` : "未找到匹配的设置"}</p>
-                    {matched.map(({ id, label, icon: Icon }) => (
-                      <button key={id} type="button" className="st-nav-item" onClick={() => openSearchResult(id)}>
-                        <Icon size={18} aria-hidden="true" />{label}<ChevronRight size={15} aria-hidden="true" className="ml-auto" />
-                      </button>
-                    ))}
-                  </div>
-                )}
-                <div className="st-nav-tabs" role="tablist" aria-orientation={wide ? "vertical" : "horizontal"} aria-label="设置分类">
-                  {categories.map(({ id, label, icon: Icon }) => (
-                    <button
-                      key={id}
-                      type="button"
-                      id={`settings-tab-${id}`}
-                      className="st-nav-item"
-                      role="tab"
-                      aria-selected={tab === id}
-                      aria-label={label + (dirtyTabs.has(id) ? "（有未保存更改）" : "")}
-                      aria-controls={`settings-panel-${id}`}
-                      tabIndex={tab === id ? 0 : -1}
-                      onClick={() => selectCategory(id)}
-                      onKeyDown={event => handleTabKeyDown(event, id)}
-                    >
-                      <Icon size={18} aria-hidden="true" />
-                      {label}
-                      {dirtyTabs.has(id) && <span className="st-nav-dirty" aria-hidden="true" />}
-                    </button>
-                  ))}
-                </div>
-              </>
-            )}
-          </nav>
-          <section className="st-main" aria-label="当前设置">
-            <header className="st-category-heading">
-              <div className={mobile ? "sr-only" : undefined}>
-                <h2 id="settings-current-heading" ref={headingRef} tabIndex={-1}>{category.label}</h2>
-                {!mobile && <p>{category.description}</p>}
               </div>
-              {dirtyTabs.has(tab) && <span className="st-category-unsaved" role="status">未保存</span>}
-            </header>
+            )}
+          </div>
+        </header>
+        <div className="st-nav-tabs" role="tablist" aria-label="设置分类">
+          {categories.map(({ id, label, short, icon: Icon }) => (
+            <button key={id} id={`settings-tab-${id}`} className="st-nav-item" type="button"
+              role="tab" aria-selected={tab === id} aria-label={label + (dirtyTabs.has(id) ? "（有未保存更改）" : "")}
+              aria-controls={`settings-panel-${id}`} tabIndex={tab === id ? 0 : -1}
+              onClick={() => selectCategory(id)} onKeyDown={event => handleTabKeyDown(event, id)}>
+              <Icon size={18} aria-hidden="true" />{mobile ? short : label}
+              {dirtyTabs.has(id) && <span className="st-nav-dirty" aria-hidden="true" />}
+            </button>
+          ))}
+        </div>
+        <div className="st-layout">
+          <aside className="st-category-heading">
+            <div className="st-symbol"><category.icon size={25} strokeWidth={1.7} /></div>
+            <h2 id="settings-current-heading" ref={headingRef} tabIndex={-1}>{category.label}</h2>
+            <p>{category.description}</p>
+            {dirtyTabs.size > 0 && (
+              <div className="st-pending">
+                <strong role="status">未保存的修改</strong>
+                {categories.filter(item => dirtyTabs.has(item.id)).map(item => (
+                  <button type="button" key={item.id} onClick={() => {
+                    focusHeading.current = item.id !== tab;
+                    selectCategory(item.id === "data" ? "export" : item.id);
+                    if (item.id === tab) pageRef.current?.closest("#main-content")?.scrollTo({ top: 0 });
+                  }}>{item.label}<ChevronRight size={14}/></button>
+                ))}
+              </div>
+            )}
+          </aside>
+          <section className="st-main" aria-label="当前设置">
             <div className="st-content">
               {panel("connect", <ConnectionPanel onConnectionSaved={onConnectionSaved} onDirtyChange={dirty => markDirty("connect", dirty)} />)}
               {panel("appearance", <AppearancePanel {...appearance} />)}

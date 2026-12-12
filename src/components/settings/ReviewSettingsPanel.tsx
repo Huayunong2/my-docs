@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { Link } from "@tanstack/react-router";
+import { ArrowRight, RefreshCw } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../../lib/api";
 import { Button } from "../ui/button";
@@ -144,7 +145,12 @@ export default function ReviewSettingsPanel({ onDirtyChange }: { onDirtyChange?:
           <div><dt>到期题</dt><dd>{stats.due_reviews}</dd></div>
           <div><dt>可加入新题</dt><dd>{stats.new_cards}</dd></div>
         </dl>}
-        <p className="settings-note">FSRS 根据复习评分安排间隔，目标保持率为 90%。</p>
+        <div className="settings-note flex flex-wrap items-center justify-between gap-2">
+          <p>FSRS 根据复习评分安排间隔，目标保持率为 90%。</p>
+          {stats && stats.due > 0 && !dirty && (
+            <Button asChild size="small"><Link to="/review">去复习 <ArrowRight size={15}/></Link></Button>
+          )}
+        </div>
       </Card>
     </div>
   );

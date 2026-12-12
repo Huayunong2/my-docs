@@ -326,6 +326,7 @@ export default function AIPanel({ onDirtyChange }: { onDirtyChange?: (dirty: boo
       </Card>
 
       <SettingsDisclosure
+        id="settings-routing" tabIndex={-1}
         title="高级路由与模型档案"
         description="为每日总结、知识提取和周期回顾指定模型。"
         onToggle={event => { if (event.currentTarget.open) setRoutingMounted(true); }}
