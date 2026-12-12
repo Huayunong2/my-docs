@@ -22,7 +22,7 @@ import Sidebar from "./components/Sidebar";
 const CommandPalette=lazy(()=>import("./components/CommandPalette"));
 import * as api from "./lib/api";
 import { connectionReturnStorageKey, readLocalStorage, readSessionStorage, removeSessionStorage, writeLocalStorage } from "./lib/storage";
-import { colorSchemeForMode, nextExplicitThemeMode, resolveDarkTheme, themeColorForMode, type ThemeMode } from "./lib/theme";
+import { colorSchemeForMode, resolveDarkTheme, themeColorForMode, type ThemeMode } from "./lib/theme";
 
 export type Page = "today" | "history" | "archive" | "search" | "stats" | "reviews" | "review" | "knowledge" | "settings";
 export type { ThemeMode } from "./lib/theme";
@@ -175,7 +175,6 @@ export function AppShell() {
     setThemeMode(mode);
     if (typeof window !== "undefined") writeLocalStorage("themeMode", mode);
   }, []);
-  const toggleDark = useCallback(() => changeThemeMode(nextExplicitThemeMode(dark)), [changeThemeMode, dark]);
   const openPalette = useCallback(() => { paletteReturnFocus.current=document.activeElement instanceof HTMLElement ? document.activeElement : null;setPaletteOpen(true); }, []);
   const changeAccentTheme = useCallback((theme: string) => {
     setAccentTheme(theme);
@@ -434,8 +433,6 @@ export function AppShell() {
                 onPrefetch={preloadPage}
                 onOpenPalette={openPalette}
                 onOpenShortcuts={() => setShortcutsOpen(true)}
-                dark={dark}
-                onToggleDark={toggleDark}
                 themeMode={themeMode}
                 onChangeThemeMode={changeThemeMode}
                 dueCount={dueCount}

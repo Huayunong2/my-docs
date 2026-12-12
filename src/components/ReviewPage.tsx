@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Brain,
+  SlidersHorizontal,
   CalendarClock,
   CheckCircle2,
   ExternalLink,
@@ -12,7 +12,7 @@ import {
   PencilLine,
   X,
   ArrowLeft,
-  HelpCircle,
+  Lightbulb,
   RotateCcw,
   Ellipsis,
   ChevronDown,
@@ -25,11 +25,11 @@ import MarkdownContent from "./MarkdownContent";
 import { InlineError, useConfirmDialog } from "./ui/Feedback";
 import { Button, IconButton } from "./ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
-import WorkspaceHeader from "./workspace/WorkspaceHeader";
+import { Link } from "@tanstack/react-router";
 import { isKnowledgeShortcut } from "../lib/knowledgePresentation";
-import { writeSessionStorage } from "../lib/storage";
+import { afterGrade, startWith } from "../lib/reviewQueue";
 import { toast } from "sonner";
-import ReviewOverview from "./reviews/ReviewOverview";
+import ReviewOverview, { reviewItemTypeLabels } from "./reviews/ReviewOverview";
 import "./reviews/review-session.css";
 
 const gradeOptions: Array<{
@@ -41,14 +41,6 @@ const gradeOptions: Array<{
   { grade: "good", label: "记得" },
   { grade: "easy", label: "轻松" },
 ];
-
-const reviewItemTypeLabels: Record<string, string> = {
-  basic: "基础问答",
-  cloze: "填空",
-  code: "代码题",
-  compare: "对比题",
-  scenario: "场景题",
-};
 
 function formatReviewPreview(preview?: api.ReviewGradePreview): string {
   if (!preview) return "";
@@ -72,6 +64,7 @@ export default function ReviewPage({
 }) {
   const [sessionStarted, setSessionStarted] = useState(false);
   const [sessionRatings, setSessionRatings] = useState(0);
+  const [paused, setPaused] = useState(false);
   const [showHint, setShowHint] = useState(false);
   const gradeLock = useRef(false);
   const discardLock = useRef(false);
@@ -84,9 +77,7 @@ export default function ReviewPage({
   const resumeFocus = useRef(false);
   const [cards, setCards] = useState<ReviewCard[]>([]);
   const [stats, setStats] = useState<api.DueReviewStats | null>(null);
-  const [reviewStats, setReviewStats] =
-    useState<api.ReviewStatsResponse | null>(null);
-  const [index, setIndex] = useState(0);
+  const [batchSize, setBatchSize] = useState(0);
   const [revealed, setRevealed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [grading, setGrading] = useState(false);
@@ -101,8 +92,7 @@ export default function ReviewPage({
   const [editTagsText, setEditTagsText] = useState("");
   const [editRelatedText, setEditRelatedText] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
-  const [batchComplete, setBatchComplete] = useState(false);
-  const [batchRemaining, setBatchRemaining] = useState(0);
+  const batchComplete = !!stats && cards.length === 0 && stats.due > 0 && batchSize > 0;
 
   const loadToken = useRef(0);
   const editingTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -113,33 +103,31 @@ export default function ReviewPage({
     setLoading(true);
     setError("");
     try {
-      const [res, statsRes] = await Promise.all([
-        api.getDueReviewCards(),
-        api.getReviewStats().catch(() => null),
-      ]);
+      const res = await api.getDueReviewCards();
       if (token !== loadToken.current) return;
       editorLoadToken.current += 1;
       setEditorLoading(false);
       setCards(res.cards);
       setStats(res.stats);
-      setReviewStats(statsRes);
-      setIndex(0);
+      setBatchSize(res.cards.length);
+      setSessionRatings(0);
+      setPaused(false);
+      queryClient.setQueryData(["dueCount"], res.stats.due);
       setRevealed(false);
       setGradeError("");
-      setBatchComplete(false);
-      setBatchRemaining(0);
     } catch (e) {
       if (token === loadToken.current) setError(api.getErrorMessage(e));
     } finally {
       if (token === loadToken.current) setLoading(false);
     }
-  }, []);
+  }, [queryClient]);
 
   useEffect(() => {
-    load();
+    void load();
+    return () => { loadToken.current++; editorLoadToken.current++; };
   }, [load]);
 
-  const current = cards[index] || null;
+  const current = cards[0] || null;
   const currentCardIdRef = useRef<string | null>(null);
   currentCardIdRef.current = current?.knowledge_card_id || null;
   const currentRelatedIds = current?.related_ids || [];
@@ -171,6 +159,7 @@ export default function ReviewPage({
     async (value: ReviewGrade) => {
       if (
         !current ||
+        !stats ||
         !revealed ||
         !sessionStarted ||
         grading ||
@@ -187,57 +176,20 @@ export default function ReviewPage({
         setSessionRatings((count) => count + 1);
         void queryClient.invalidateQueries({ queryKey: ["dueCount"] });
         setShowHint(false);
-        await queryClient.invalidateQueries({
+        void queryClient.invalidateQueries({
           queryKey: api.reviewQueryKeys.preview(current.id),
+          refetchType: "none",
         });
-        const remaining = cards.filter((card) => card.id !== current.id);
-        if (value === "again") {
-          // 当天重来：放回队列尾部，稍后再遇到；今日 due 数不减
-          setCards([...remaining, updated]);
-          toast.success("已安排今天稍后再次复习");
-        } else {
-          setCards(remaining);
-          if (remaining.length === 0) {
-            const nextDue = stats ? Math.max(0, stats.due - 1) : 0;
-            if (nextDue > 0) {
-              // 当前批次完成但服务端仍有待复习卡，停在明确的批次完成态，避免无感跳转。
-              setBatchRemaining(nextDue);
-              setBatchComplete(true);
-            } else {
-              // 队列已空：重新拉取以刷新统计与完成态
-              void load();
-            }
-          }
-          toast.success("已记录评分");
-        }
+        const next = afterGrade(cards, stats, value, updated);
+        setCards(next.cards);
+        setStats(next.stats);
         setRevealed(false);
-        setStats((s) =>
-          s
-            ? {
-                ...s,
-                due: value === "again" ? s.due : Math.max(0, s.due - 1),
-                due_reviews:
-                  typeof s.due_reviews === "number"
-                    ? Math.max(
-                        0,
-                        s.due_reviews -
-                          (value === "again" || !current.next_review_at
-                            ? 0
-                            : 1),
-                      )
-                    : s.due_reviews,
-                new_cards:
-                  typeof s.new_cards === "number"
-                    ? Math.max(
-                        0,
-                        s.new_cards -
-                          (value === "again" || current.next_review_at ? 0 : 1),
-                      )
-                    : s.new_cards,
-                reviewed_today: s.reviewed_today + 1,
-              }
-            : s,
-        );
+        if (value === "again") {
+          toast.success("已移到本轮末尾，今天再练一次", { position: "top-center", duration: 1600 });
+        } else if (!next.cards.length && !next.stats.due) {
+          // Check for any newly available questions before declaring the day complete.
+          void load();
+        }
       } catch (e) {
         setGradeError(api.getErrorMessage(e));
       } finally {
@@ -465,6 +417,13 @@ export default function ReviewPage({
   };
 
   const studying = sessionStarted && current && !loading && !batchComplete;
+  const overviewStats = useQuery({
+    queryKey: ["reviewOverviewStats"],
+    queryFn: api.getReviewStats,
+    enabled: Boolean(stats) && !studying && !loading,
+    staleTime: 0,
+    retry: false,
+  });
   const queueMenu = (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -474,13 +433,10 @@ export default function ReviewPage({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="rs-queue-menu-content">
-        <DropdownMenuItem
-          onSelect={() => {
-            writeSessionStorage("daily-summary-settings-tab", "review");
-            onNavigate("settings");
-          }}
-        >
-          <CalendarClock aria-hidden="true" /> 复习计划
+        <DropdownMenuItem asChild disabled={grading}>
+          <Link to="/settings" search={{ tab: "review" }}>
+            <CalendarClock aria-hidden="true" /> 复习计划
+          </Link>
         </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => void load()} disabled={grading || loading}>
           <RotateCcw aria-hidden="true" /> 刷新队列
@@ -493,8 +449,17 @@ export default function ReviewPage({
     <div className="wb-page rs-page" data-studying={Boolean(studying)}>
       {!studying && (
         <div className="rs-page-header">
-          <WorkspaceHeader icon={Brain} title="记忆复习" />
-          {queueMenu}
+          <h1>记忆复习</h1>
+          <div>
+            <IconButton label="刷新队列" variant="ghost" onClick={() => void load()} disabled={loading}>
+              <RotateCcw size={17} aria-hidden="true" />
+            </IconButton>
+            <Button asChild>
+              <Link to="/settings" search={{ tab: "review" }}>
+                <SlidersHorizontal size={16} aria-hidden="true" /> 复习计划
+              </Link>
+            </Button>
+          </div>
         </div>
       )}
       <div className="rs-main">
@@ -507,7 +472,10 @@ export default function ReviewPage({
                 className="rs-pause"
                 disabled={grading}
                 onClick={() => {
+                  editorLoadToken.current++;
+                  setEditorLoading(false);
                   resumeFocus.current = true;
+                  setPaused(true);
                   setSessionStarted(false);
                   setRevealed(false);
                   setGradeError("");
@@ -516,10 +484,14 @@ export default function ReviewPage({
                 <ArrowLeft size={16} aria-hidden="true" /> 暂停本轮
               </Button>
               <p className="rs-session-progress" role="status">
-                <span>本轮已评分 <b>{sessionRatings}</b> 次</span>
+                <span>本轮完成 <b>{batchSize - cards.length} / {batchSize}</b></span>
+                <span>已评分 <b>{sessionRatings}</b> 次</span>
                 <span>剩余 <b>{cards.length}</b> 道</span>
               </p>
               {queueMenu}
+              <div className="rs-progress-track" aria-hidden="true">
+                <span style={{ width: `${100 * (batchSize - cards.length) / batchSize}%` }} />
+              </div>
             </header>
 
             <div ref={studyRef} className="rs-study-content" role="region" aria-label="复习题与答案" tabIndex={0}>
@@ -542,7 +514,7 @@ export default function ReviewPage({
                       aria-controls={showHint ? "review-question-hint" : undefined}
                       onClick={() => setShowHint((value) => !value)}
                     >
-                      <HelpCircle size={15} aria-hidden="true" />
+                      <Lightbulb size={15} aria-hidden="true" />
                       {showHint ? "收起提示" : "给我一点提示"}
                     </Button>
                     {showHint && <p id="review-question-hint">{current.hint}</p>}
@@ -635,21 +607,25 @@ export default function ReviewPage({
         ) : (
           <ReviewOverview
             stats={stats}
-            reviewStats={reviewStats}
+            reviewStats={overviewStats.isError ? undefined : overviewStats.data}
+            statsLoading={overviewStats.isLoading}
+            onRetryStats={() => void overviewStats.refetch()}
             loading={loading}
             error={error}
-            batchRemaining={batchComplete ? batchRemaining : 0}
-            cardCount={cards.length}
-            sessionRatings={sessionRatings}
+            batchRemaining={batchComplete ? stats.due : 0}
+            cards={cards}
+            paused={paused}
             startRef={startRef}
             completionRef={completionRef}
             onRefresh={load}
-            onStart={() => setSessionStarted(true)}
+            onStart={(first) => {
+              setCards(startWith(cards, first));
+              setSessionStarted(true);
+            }}
             onContinue={() => {
               setSessionStarted(true);
               void load();
             }}
-            onNavigate={onNavigate}
           />
         )}
       </div>

@@ -255,6 +255,8 @@ export default function StatsPage({
   onSearchTerm,
   onNavigate,
   onOpenKnowledgeQuality,
+  requestedTab,
+  onTabChange: setStatsTab,
   initialMonth,
   onMonthChange,
 }: {
@@ -262,11 +264,13 @@ export default function StatsPage({
   onSearchTerm: (term: string) => void;
   onNavigate: (page: Page) => void;
   onOpenKnowledgeQuality: (quality: api.KnowledgeCardQuality) => void;
+  requestedTab?: string;
+  onTabChange: (tab: string) => void;
   initialMonth?: string;
   onMonthChange?: (month: string) => void;
 }) {
   const mobile = useMobileLayout();
-  const [statsTab, setStatsTab] = useState("records");
+  const statsTab = statsViews.find(view => view.key === requestedTab)?.key ?? "records";
   const [chartDate, setChartDate] = useState<string | null>(null);
   const generationHeading = useRef<HTMLElement>(null);
   const focusGeneration = useRef(false);
@@ -772,7 +776,7 @@ export default function StatsPage({
                           </Button>
                         </div>
                         <div className="stats-metric-strip">
-                          <Metric label="今日评分" value={reviewStats.reviewed_today} unit="次" />
+                          <Metric label="今日已练" value={reviewStats.reviewed_today} unit="题" />
                           <Metric label="连续复习" value={reviewStats.streak_days} unit="天" />
                           <Metric label="累计评分" value={reviewStats.total_reviews} unit="次" />
                         </div>

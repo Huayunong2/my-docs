@@ -13,14 +13,20 @@ import {
   shortcutForPage,
   isInteractionBlocked,
 } from "../lib/navigationInteractions";
-import "./workspace/sidebar.css";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Link } from "@tanstack/react-router";
 import {
   ArrowUp,
   Sparkles,
   ChevronRight,
-  ChevronsUpDown,
+  CalendarDays,
+  NotepadText,
+  LibraryBig,
+  Layers3,
+  BookOpenText,
+  ChartNoAxesColumn,
+  Settings2,
+  Command,
   Check,
   Keyboard,
   MoreHorizontal,
@@ -36,6 +42,7 @@ import type { Page } from "../App";
 import { readLocalStorage, writeLocalStorage } from "../lib/storage";
 import { themeModeLabels, themeModes, type ThemeMode } from "../lib/theme";
 import "./workspace/final-ui.css";
+import "./workspace/sidebar.css";
 
 type NavItem = { id: Exclude<Page, "archive">; label: string };
 const primary: NavItem[] = [
@@ -56,12 +63,14 @@ const mobilePrimary = [primary[0], primary[2], learning[0], learning[1]];
 const mobileMore = [primary[1], learning[2], ...utilities];
 const themeIcons = { system: Monitor, light: Sun, dark: Moon };
 
+const navIcons = {
+  today: NotepadText, history: CalendarDays, knowledge: LibraryBig, search: Search,
+  review: Layers3, reviews: BookOpenText, stats: ChartNoAxesColumn, settings: Settings2,
+};
+
 function CategoryIcon({ id, size }: { id: NavItem["id"]; size: number }) {
-  return (
-    <svg className="shell-category-icon" width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
-      <use href={`/category-icons.svg#${id}`} />
-    </svg>
-  );
+  const Icon = navIcons[id];
+  return <Icon size={size} strokeWidth={1.8} aria-hidden="true" />;
 }
 
 interface SidebarProps {
@@ -69,8 +78,6 @@ interface SidebarProps {
   onPrefetch: (page: Page) => void;
   onOpenPalette: () => void;
   onOpenShortcuts: () => void;
-  dark: boolean;
-  onToggleDark: () => void;
   themeMode: ThemeMode;
   onChangeThemeMode: (mode: ThemeMode) => void;
   dueCount?: number | null;
@@ -83,7 +90,7 @@ export default function Sidebar(p: SidebarProps) {
   );
   const [moreOpen, setMoreOpen] = useState(false);
   const moreTrigger = useRef<HTMLButtonElement>(null);
-  const openAiAfterClose = useRef(false);
+  const afterClose = useRef<"ai" | "palette" | null>(null);
   const [hint, setHint] = useState<{
     key: string;
     label: string;
@@ -105,7 +112,7 @@ export default function Sidebar(p: SidebarProps) {
       () =>
         setHint({
           key: item.id,
-          label: item.label,
+          label: item.id === "review" && p.dueCount ? `复习 · ${p.dueCount} 道待练` : item.label,
           top: Math.min(innerHeight - 52, Math.max(8, top + height / 2 - 20)),
           left: right + 14,
         }),
@@ -190,7 +197,7 @@ export default function Sidebar(p: SidebarProps) {
     id === "review" && typeof p.dueCount === "number" && p.dueCount > 0 ? (
       <span
         className="shell-badge"
-        aria-label={`今日可复习 ${p.dueCount} 道题`}
+        aria-hidden="true"
       >
         {p.dueCount > 99 ? "99+" : p.dueCount}
       </span>
@@ -215,6 +222,8 @@ export default function Sidebar(p: SidebarProps) {
       onKeyDown={mobile ? undefined : navigateWithKeys}
       aria-current={p.page === item.id ? "page" : undefined}
       aria-label={item.label}
+      aria-description={item.id === "review" && p.dueCount ? `今日可复习 ${p.dueCount} 道题` : undefined}
+      aria-keyshortcuts={`Control+${shortcutForPage[item.id]} Meta+${shortcutForPage[item.id]}`}
       aria-describedby={
         !mobile && collapsed && hint?.key === item.id
           ? "sidebar-navigation-hint"
@@ -223,7 +232,7 @@ export default function Sidebar(p: SidebarProps) {
       className={mobile ? "shell-mobile-link" : "shell-nav-link"}
     >
       <span className="sb-nav-icon">
-        <CategoryIcon id={item.id} size={mobile ? 24 : collapsed ? 21 : 22} />
+        <CategoryIcon id={item.id} size={mobile || collapsed ? 21 : 19} />
       </span>
       <span className="shell-nav-label">{item.label}</span>
       {badge(item.id)}
@@ -235,6 +244,21 @@ export default function Sidebar(p: SidebarProps) {
     </Link>
   );
   const ThemeIcon = themeIcons[p.themeMode];
+  const themeSelector = (
+    <div className="shell-theme-options" role="group" aria-label="显示模式">
+      {themeModes.map(mode => {
+        const Icon = themeIcons[mode];
+        return (
+          <button key={mode} type="button" aria-pressed={p.themeMode === mode}
+            aria-label={themeModeLabels[mode]} title={themeModeLabels[mode]}
+            onClick={() => p.onChangeThemeMode(mode)}>
+            <Icon size={16} aria-hidden="true" />
+            {mode === "system" ? "系统" : themeModeLabels[mode]}
+          </button>
+        );
+      })}
+    </div>
+  );
   return (
     <>
       <aside
@@ -253,7 +277,8 @@ export default function Sidebar(p: SidebarProps) {
             onClick={toggle}
             aria-label={collapsed ? "展开侧边栏" : "收起侧边栏"}
             aria-expanded={!collapsed}
-            title={collapsed ? "展开侧边栏" : "收起侧边栏"}
+            aria-keyshortcuts="Control+B Meta+B"
+            title={`${collapsed ? "展开" : "收起"}侧边栏（${mac ? "⌘" : "Ctrl"} B）`}
           >
             {collapsed ? (
               <PanelLeftOpen size={17} />
@@ -268,15 +293,15 @@ export default function Sidebar(p: SidebarProps) {
           onClick={p.onOpenPalette}
           aria-label="打开快速跳转"
           aria-keyshortcuts="Control+K Meta+K"
-          title="快速跳转"
+          title={`快速跳转（${mac ? "⌘" : "Ctrl"} K）`}
         >
-          <Search size={16} />
+          <Command size={16} />
           <span>快速跳转</span>
           <kbd>{mac ? "⌘ K" : "Ctrl K"}</kbd>
         </button>
         <nav className="shell-navigation" aria-label="侧边导航">
           <div>
-            <span className="shell-group-label">工作空间</span>
+            <span className="shell-group-label">工作区</span>
             {[...primary, utilities[0]].map((item) => navLink(item))}
           </div>
           <div className="shell-nav-group">
@@ -285,42 +310,23 @@ export default function Sidebar(p: SidebarProps) {
           </div>
         </nav>
         <div className="shell-footer">
-          <div className="sb-settings-row">
-            {navLink(utilities[1])}
-            <button
-              type="button"
-              className="shell-icon sb-help-button"
-              onClick={p.onOpenShortcuts}
-              aria-label="查看快捷键"
-              title="快捷键（?）"
-            >
-              <Keyboard size={17} />
-            </button>
-          </div>
-          <div className="sb-appearance-row">
-            <button
-              type="button"
-              className="shell-nav-link sb-theme-toggle"
-              onClick={p.onToggleDark}
-              aria-label={p.dark ? "切换到浅色模式" : "切换到深色模式"}
-              title={p.dark ? "切换到浅色模式" : "切换到深色模式"}
-            >
-              <span className="sb-nav-icon">
-                <ThemeIcon size={18} strokeWidth={1.8} />
-              </span>
-              <span className="shell-nav-label">
-                {p.themeMode === "system" ? themeModeLabels[p.themeMode] : `${themeModeLabels[p.themeMode]}模式`}
-              </span>
-            </button>
+          {navLink(utilities[1])}
+          <button type="button" className="shell-nav-link sb-help-button"
+            onClick={p.onOpenShortcuts} aria-label="查看快捷键" title="快捷键（?）">
+            <span className="sb-nav-icon"><Keyboard size={19} /></span>
+            <span className="shell-nav-label">快捷键</span>
+            <kbd aria-hidden="true">?</kbd>
+          </button>
+          {collapsed ? (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <button
                   type="button"
                   className="shell-icon sb-appearance-trigger"
                   aria-label="选择显示模式"
-                  title="显示模式"
+                  title={`显示模式（${themeModeLabels[p.themeMode]}）`}
                 >
-                  <ChevronsUpDown size={14} />
+                  <ThemeIcon size={19} />
                 </button>
               </DropdownMenuTrigger>
               <DropdownMenuContent
@@ -355,7 +361,7 @@ export default function Sidebar(p: SidebarProps) {
                 </DropdownMenuRadioGroup>
               </DropdownMenuContent>
             </DropdownMenu>
-          </div>
+          ) : themeSelector}
         </div>
       </aside>
       {hint &&
@@ -387,7 +393,7 @@ export default function Sidebar(p: SidebarProps) {
               data-active={mobileMore.some((item) => item.id === p.page)}
               aria-label="打开更多入口"
             >
-              <MoreHorizontal size={20} />
+              <span className="sb-nav-icon"><MoreHorizontal size={20} /></span>
               <span>更多</span>
             </button>
           </Dialog.Trigger>
@@ -395,9 +401,15 @@ export default function Sidebar(p: SidebarProps) {
         <Dialog.Portal>
           <Dialog.Overlay className="ui-overlay fixed inset-0 z-[70]" />
           <Dialog.Content className="shell-more-dialog" onCloseAutoFocus={event => {
-            if (!openAiAfterClose.current) return;
-            openAiAfterClose.current = false;
+            const action = afterClose.current;
+            if (!action) return;
+            afterClose.current = null;
             event.preventDefault();
+            if (action === "palette") {
+              moreTrigger.current?.focus();
+              p.onOpenPalette();
+              return;
+            }
             window.dispatchEvent(new CustomEvent("ai-tasks-open", { detail: moreTrigger.current }));
           }}>
             <header>
@@ -427,29 +439,13 @@ export default function Sidebar(p: SidebarProps) {
               ))}
             </nav>
             <div className="mobile-tools" aria-label="页面工具">
-              {p.aiRunning && <button onClick={() => { openAiAfterClose.current = true; setMoreOpen(false); }}><Sparkles size={19}/><span>AI 用量与任务</span><ChevronRight size={16}/></button>}
+              <button onClick={() => { afterClose.current = "palette"; setMoreOpen(false); }}>
+                <Command size={19} /><span>快速跳转</span><ChevronRight size={16} />
+              </button>
+              {p.aiRunning && <button onClick={() => { afterClose.current = "ai"; setMoreOpen(false); }}><Sparkles size={19}/><span>AI 用量与任务</span><ChevronRight size={16}/></button>}
               <button onClick={() => { document.getElementById("main-content")?.scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }); setMoreOpen(false); }}><ArrowUp size={19}/><span>回到顶部</span></button>
             </div>
-            <div
-              className="shell-theme-options"
-              role="group"
-              aria-label="显示模式"
-            >
-              {themeModes.map((mode) => {
-                const Icon = themeIcons[mode];
-                return (
-                  <button
-                    key={mode}
-                    type="button"
-                    aria-pressed={p.themeMode === mode}
-                    onClick={() => p.onChangeThemeMode(mode)}
-                  >
-                    <Icon size={16} />
-                    {themeModeLabels[mode]}
-                  </button>
-                );
-              })}
-            </div>
+            {themeSelector}
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>

@@ -306,6 +306,8 @@ function StatsRoute() {
   const shell = useAppShell();
   return (
     <StatsPage
+      requestedTab={search.tab}
+      onTabChange={(tab) => shell.updateSearch({ tab: tab === "records" ? undefined : tab }, true)}
       onEditDate={shell.openRecordDate}
       onSearchTerm={shell.openSearchTerm}
       onNavigate={shell.navigate}
