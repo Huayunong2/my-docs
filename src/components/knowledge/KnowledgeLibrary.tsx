@@ -1,4 +1,5 @@
 import { useMobileLayout } from "../../lib/useMobileLayout";
+import { Popover, PopoverTrigger, PopoverContent } from "../ui/popover";
 import ReadingActions from "../workspace/ReadingActions";
 import { Button, IconButton } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
@@ -15,11 +16,10 @@ import {
   BookOpen,
   Check,
   ChevronLeft,
-  Layers3,
+  ArrowRight, BookOpenCheck, ChevronDown, Lightbulb, Route, Scale, Compass, Quote, BriefcaseBusiness,
   ChevronRight,
   Code2,
   FileText,
-  Folder,
   FolderCog,
   Hash,
   LayoutGrid,
@@ -34,6 +34,8 @@ import {
 import type {
   KnowledgeCard,
   KnowledgeCardStatus,
+  KnowledgeSummary,
+  KnowledgeCardLabel,
   KnowledgeCardSort,
   KnowledgeProject,
   KnowledgeTagCount,
@@ -41,7 +43,8 @@ import type {
 import { cardStatusLabels, cardTypeLabels } from "../../lib/cardLabels";
 import {
   knowledgeDate,
-  knowledgeExcerpt,
+  knowledgePreview,
+  knowledgeMatch,
   isKnowledgeShortcut,
 } from "../../lib/knowledgePresentation";
 import {
@@ -69,6 +72,9 @@ export interface LibraryFilter {
   onRemove: () => void;
 }
 interface Props {
+  actions: ReactNode;
+  counts: KnowledgeSummary | null;
+  lastRead?: KnowledgeCardLabel;
   cards: KnowledgeCard[];
   spaces: KnowledgeProject[];
   tags: KnowledgeTagCount[];
@@ -109,7 +115,7 @@ interface Props {
   onSelectAll: () => void;
   onClearSelection: () => void;
   onInvert: () => void;
-  onOpen: (card: KnowledgeCard) => void;
+  onOpen: (card: KnowledgeCardLabel | KnowledgeCard) => void;
   onCardStatus: (card: KnowledgeCard) => void;
   onDelete: (card: KnowledgeCard) => void;
   onPage: (page: number) => void;
@@ -118,6 +124,21 @@ interface Props {
   cardSearch: Record<string, unknown>;
   busy: boolean;
 }
+const typeIcons = {
+  concept: Lightbulb, method: Route, case: BriefcaseBusiness, principle: Compass,
+  decision: Scale, snippet: Code2, quote: Quote, fact: FileText,
+};
+
+function TypeIcon({ type }: { type: KnowledgeCard["card_type"] }) {
+  const Icon = typeIcons[type] ?? FileText;
+  return <Icon size={17} />;
+}
+
+function Highlight({ text, query }: { text: string; query: string }) {
+  const match = knowledgeMatch(text, query);
+  return match ? <>{match.before}<mark>{match.hit}</mark>{match.after}</> : text;
+}
+
 const statuses = ["all", "draft", "confirmed", "outdated"] as const;
 const sortLabels = {
   updated: "最近更新",
@@ -163,6 +184,8 @@ export default function KnowledgeLibrary(p: Props) {
     if (p.detailVisible || p.loading || !scroll.selected || document.activeElement !== document.body) return;
     scrollRef.current?.querySelector<HTMLAnchorElement>(`[data-card-id="${CSS.escape(scroll.selected)}"]`)?.focus({ preventScroll: true });
   }, [p.detailVisible, p.loading, scroll.selected, scrollRef]);
+  const [showAllSpaces, setShowAllSpaces] = useState(false);
+  const [finderOpen, setFinderOpen] = useState(false);
   const [spaceQuery, setSpaceQuery] = useState("");
   const visibleSpaces = useMemo(
     () =>
@@ -184,13 +207,21 @@ export default function KnowledgeLibrary(p: Props) {
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
       if (
-        !isKnowledgeShortcut(event) ||
+        event.isComposing || event.defaultPrevented ||
         document.querySelector(
           '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
         ) ||
         p.detailVisible
       )
         return;
+      const shortcut = isKnowledgeShortcut(event);
+      const checkbox = event.target instanceof HTMLInputElement && event.target.type === "checkbox";
+      if (event.key === "Escape" && selecting && (shortcut || checkbox)) {
+        event.preventDefault();
+        p.onClearSelection();
+        changeSelectionMode(false);
+      }
+      if (!shortcut) return;
       if (event.key === "/") {
         event.preventDefault();
         searchRef.current?.focus();
@@ -202,64 +233,165 @@ export default function KnowledgeLibrary(p: Props) {
     };
     window.addEventListener("keydown", handle);
     return () => window.removeEventListener("keydown", handle);
-  }, [p.detailVisible, p.onNew]);
+  }, [p.detailVisible, p.onNew, selecting, p.onClearSelection]);
 
-  const resultTitle = p.project || (p.cardSearch.q ? "搜索结果" : "全部知识");
+  const resultTitle = p.cardSearch.q ? "搜索结果" : p.project ||
+    (p.status === "all" ? "全部知识" : cardStatusLabels[p.status] + "知识");
+  const search = typeof p.cardSearch.q === "string" ? p.cardSearch.q : "";
+  const scoped = Boolean(search || p.tag || p.cardSearch.type || p.cardSearch.usage || p.cardSearch.quality);
+  const header = (
+    <header className="kl-page-header">
+      {!split && <h1 className="kl-page-title">
+        {wide ? "知识库" : (
+            <Popover open={finderOpen} onOpenChange={open => { setFinderOpen(open); setSpaceQuery(""); }}>
+              <PopoverTrigger className="kl-browse-spaces" aria-label="切换知识空间">
+                <span>{p.project || "知识库"}</span><ChevronDown size={18}/>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="kl-finder" aria-label="选择知识空间">
+                <label className="kl-space-search">
+                  <Search size={15}/>
+                  <Input aria-label="查找空间" placeholder="查找空间" value={spaceQuery}
+                    onChange={event => setSpaceQuery(event.target.value)}/>
+                </label>
+                <Button variant="ghost" onClick={() => { p.onProject(""); setFinderOpen(false); }}>全部空间</Button>
+                {visibleSpaces.map(space => (
+                  <Button key={space.name} variant="ghost" aria-pressed={space.name === p.project}
+                    onClick={() => { p.onProject(space.name); setFinderOpen(false); }}>
+                    <SpaceIcon {...space}/><span className="truncate">{space.name}</span>
+                    <small className="ml-auto">{space.count}</small>
+                  </Button>
+                ))}
+                {!visibleSpaces.length && <p className="kl-muted-note px-2">没有匹配的空间</p>}
+                <Button variant="ghost" onClick={() => { setFinderOpen(false); p.onManageSpaces(); }}>
+                  <FolderCog size={16}/>管理空间
+                </Button>
+              </PopoverContent>
+            </Popover>
+        )}
+      </h1>}
+      <form
+        noValidate
+        className="kl-search-line"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!composing.current) p.onSearch();
+        }}
+      >
+        <div className="kl-search">
+          <button className="kl-search-submit" type="submit" aria-label="执行搜索"><Search size={18}/></button>
+          <Input
+            ref={searchRef}
+            type="search"
+            value={p.query}
+            onChange={(event) => p.onQuery(event.target.value)}
+            onCompositionStart={() => {
+              composing.current = true;
+            }}
+            onCompositionEnd={() => {
+              composing.current = false;
+            }}
+            onKeyDown={(event) => {
+              if (
+                event.key === "Enter" &&
+                (event.nativeEvent.isComposing || event.keyCode === 229)
+              )
+                event.preventDefault();
+            }}
+            aria-label="搜索知识条目"
+            placeholder={mobile || split ? "搜索知识" : "搜索标题、正文、标签或来源"}
+          />
+          {p.query ? (
+            <IconButton variant="ghost" className="kl-search-clear" onClick={() => {
+              p.onClearSearch();
+              searchRef.current?.focus();
+            }} label="清除搜索">
+              <X size={16} />
+            </IconButton>
+          ) : <kbd>/</kbd>}
+        </div>
+        <Button className="kl-filter-button" onClick={p.onFilters} aria-label="打开搜索与筛选">
+          <SlidersHorizontal size={17} />
+          <span>筛选</span>
+          {p.filters.length > 0 && <b>{p.filters.length}</b>}
+        </Button>
+      </form>
+      {!split && p.actions}
+    </header>
+  );
+
+  const lastRead = p.lastRead;
+  const resume = lastRead && (wide || (!p.filters.length && p.status === "all" && p.page === 1)) && (
+    <button className="kl-resume" onClick={() => p.onOpen(lastRead)}>
+      <span><BookOpenCheck size={16}/>继续阅读</span>
+      <strong>{lastRead.title}</strong>
+      <ArrowRight size={18}/>
+    </button>
+  );
+
+  const rail = (
+    <aside className="kl-index" aria-label="知识导航">
+      {resume}
+      <section>
+        <div className="kl-index-title">
+          <h2>知识空间</h2>
+          <IconButton variant="ghost" label="管理空间" onClick={p.onManageSpaces}><FolderCog size={17}/></IconButton>
+        </div>
+        {p.spaces.length > 6 && (
+          <label className="kl-space-search">
+            <Search size={15}/>
+            <Input aria-label="查找空间" placeholder="查找空间" value={spaceQuery}
+              onChange={event => setSpaceQuery(event.target.value)}/>
+          </label>
+        )}
+        <div className="kl-folders">
+          {visibleSpaces.slice(0, showAllSpaces || spaceQuery ? undefined : 6).map(space => (
+            <button key={space.name} className="kl-folder" aria-pressed={p.project === space.name}
+              title={space.description || space.name}
+              onClick={() => p.onProject(p.project === space.name ? "" : space.name)}>
+              <span className="kl-space-icon"><SpaceIcon {...space} size={17}/></span>
+              <span className="truncate">{space.name}</span><small>{space.count}</small>
+            </button>
+          ))}
+        </div>
+        {!spaceQuery && visibleSpaces.length > 6 && (
+          <Button variant="ghost" aria-expanded={showAllSpaces} onClick={() => setShowAllSpaces(v => !v)}>
+            {showAllSpaces ? "收起" : `全部 ${p.spaces.length} 个空间`} <ChevronDown size={15}/>
+          </Button>
+        )}
+        {!p.spaces.length && <Button onClick={p.onManageSpaces}>创建知识空间</Button>}
+        {p.spaces.length > 0 && !visibleSpaces.length && <p className="kl-muted-note">没有匹配的空间</p>}
+      </section>
+      {p.tags.length > 0 && <section>
+        <div className="kl-index-title">
+          <h2>常用标签</h2>
+          <button onClick={p.onFilters}>全部 <ChevronRight size={14}/></button>
+        </div>
+        <div className="kl-index-tags">
+          {p.tags.slice(0, 10).map(({tag}) => (
+            <button key={tag} aria-pressed={p.tag === tag} onClick={() => p.onTag(p.tag === tag ? "" : tag)}>
+              <Hash size={12}/><span className="truncate">{tag}</span>
+            </button>
+          ))}
+        </div>
+      </section>}
+    </aside>
+  );
+
+  const selectButton = p.cards.length > 0 && !selecting && (
+    <Button ref={selectionButton} variant="ghost" className="kl-start-selection" aria-label="批量选择"
+      title="批量选择" onClick={() => changeSelectionMode(true)}>
+      <ListChecks size={18} />
+      {!mobile && <span>批量选择</span>}
+    </Button>
+  );
+
   const library = (
     <section className="kl-library" data-managing={selecting} aria-label="知识浏览">
       <div className="kl-library-top">
-        <form
-          noValidate
-          className="kl-search-line"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (!composing.current) p.onSearch();
-          }}
-        >
-          <div className="kl-search">
-            <Search size={17} />
-            <Input
-              ref={searchRef}
-              type="search"
-              value={p.query}
-              onChange={(event) => p.onQuery(event.target.value)}
-              onCompositionStart={() => {
-                composing.current = true;
-              }}
-              onCompositionEnd={() => {
-                composing.current = false;
-              }}
-              onKeyDown={(event) => {
-                if (
-                  event.key === "Enter" &&
-                  (event.nativeEvent.isComposing || event.keyCode === 229)
-                )
-                  event.preventDefault();
-              }}
-              aria-label="搜索知识条目"
-              placeholder={mobile ? "搜索知识条目" : "搜索标题、正文或来源"}
-            />
-            {p.query ? (
-              <IconButton variant="ghost" className="kl-search-clear" onClick={() => {
-                p.onClearSearch();
-                searchRef.current?.focus();
-              }} label="清除搜索">
-                <X size={16} />
-              </IconButton>
-            ) : <kbd>/</kbd>}
-            <Button variant="ghost" className="kl-search-submit" type="submit" aria-label="执行搜索">
-              <span>搜索</span>
-              <ArrowUpRight size={17} aria-hidden="true" />
-            </Button>
-          </div>
-          <Button className="kl-filter-button" onClick={p.onFilters} aria-label="打开搜索与筛选">
-            <SlidersHorizontal size={17} />
-            <span>筛选</span>
-            {p.filters.length > 0 && <b>{p.filters.length}</b>}
-          </Button>
-        </form>
+        {split && header}
+        {!split && !wide && !selecting && resume}
         <div className="kl-viewbar">
-          {mobile || split ? (
+          {split ? (
             <SelectField aria-label="知识状态" value={p.status} onValueChange={(value) => p.onStatus(value as Props["status"])} className="kl-mobile-status">
               {statuses.map((status) => (
                 <SelectItem key={status} value={status}>{status === "all" ? "全部状态" : cardStatusLabels[status]}</SelectItem>
@@ -271,18 +403,15 @@ export default function KnowledgeLibrary(p: Props) {
                 {statuses.map((status) => (
                   <TabsTrigger key={status} value={status}>
                     {status === "all" ? "全部" : cardStatusLabels[status]}
+                    {p.counts && !p.loading && !p.error && !scoped && (!mobile || status === "draft") && (
+                      <small aria-hidden="true">{status === "all" ? p.counts.total : p.counts[status]}</small>
+                    )}
                   </TabsTrigger>
                 ))}
               </TabsList>
             </Tabs>
           )}
-          {mobile && (
-            <SelectField aria-label="选择空间" value={p.project} onValueChange={p.onProject} className="kl-mobile-space">
-              <SelectItem value="">全部空间</SelectItem>
-              {p.project && !p.spaces.some((space) => space.name === p.project) && <SelectItem value={p.project}>{p.project}</SelectItem>}
-              {p.spaces.map((space) => <SelectItem key={space.name} value={space.name}>{space.name}</SelectItem>)}
-            </SelectField>
-          )}
+          {!split && selectButton}
           {!split && (
             <ReadingActions label="知识排序与显示" triggerText="视图">
               <div className="kl-display-tools">
@@ -326,21 +455,22 @@ export default function KnowledgeLibrary(p: Props) {
             </button>
           </div>
         )}
-        <div className="kl-collection-heading">
+        <div className="kl-collection-heading"
+          data-quiet={!split && !p.filters.length && !p.error && p.sort === "updated"}>
           <div>
             <h2 title={resultTitle}>{resultTitle}</h2>
             <span className="kl-result-count" aria-live="polite">
               {p.loading ? "读取中…" : p.error ? p.cards.length > 0 && `上次读取 · ${p.total} 项` : `${p.total} 项`}
             </span>
           </div>
-          {p.cards.length > 0 && !selecting && (
-            <Button ref={selectionButton} variant="ghost" className="kl-start-selection" onClick={() => changeSelectionMode(true)}>
-              <ListChecks size={17} />
-              选择
-            </Button>
+          {!selecting && !p.filters.length && ((split && p.status !== "all") || p.sort !== "updated") && (
+            <Button variant="ghost" className="ml-auto" onClick={p.onReset}>重置</Button>
           )}
+          {split && selectButton}
         </div>
-        {selecting && (
+      </div>
+      {selecting && (
+        <div className="kl-selection">
           <div className="kl-selection-line">
             <label>
               <Checkbox
@@ -358,9 +488,9 @@ export default function KnowledgeLibrary(p: Props) {
               changeSelectionMode(false);
             }}>结束选择</Button>
           </div>
-        )}
-        {p.batchBar}
-      </div>
+          {p.batchBar}
+        </div>
+      )}
       <div
         ref={scroll.attach} onScroll={scroll.onScroll}
         className="kl-library-scroll"
@@ -439,9 +569,15 @@ export default function KnowledgeLibrary(p: Props) {
                     )
                       return;
                     event.preventDefault();
-                    open(card);
+                    if (selecting) p.onSelect(card.id);
+                    else open(card);
                   }}
                   onKeyDown={(event) => {
+                    if (selecting && event.key === " ") {
+                      event.preventDefault();
+                      p.onSelect(card.id);
+                      return;
+                    }
                     if (event.key !== "ArrowDown" && event.key !== "ArrowUp")
                       return;
                     event.preventDefault();
@@ -455,28 +591,29 @@ export default function KnowledgeLibrary(p: Props) {
                       index + (event.key === "ArrowDown" ? 1 : -1)
                     ]?.focus();
                   }}
-                  aria-label={`阅读：${card.title}`}
+                  role={selecting ? "button" : undefined}
+                  aria-pressed={selecting ? p.selectedIds.includes(card.id) : undefined}
+                  aria-label={`${selecting ? "切换选择" : "阅读"}：${card.title}`}
                   aria-current={p.detailVisible && activeId === card.id ? "page" : undefined}
                 >
                   <div className="kl-card-top">
-                    <span className="kl-type" data-type={card.card_type}>
+                    <span className="kl-type" title={cardTypeLabels[card.card_type]} data-type={card.card_type}>
                       <span className="kl-entry-icon" aria-hidden="true">
-                        {card.card_type === "snippet" ? <Code2 size={17} /> : <FileText size={17} />}
+                        <TypeIcon type={card.card_type} />
                       </span>
-                      {cardTypeLabels[card.card_type]}
+                      <span>{cardTypeLabels[card.card_type]}</span>
                     </span>
                     <span className="kl-status" data-status={card.status}>
                       <i aria-hidden="true" />
                       {cardStatusLabels[card.status]}
                     </span>
                   </div>
-                  <h3>{card.title}</h3>
+                  <h3><Highlight text={card.title} query={search}/></h3>
                   <p className="kl-card-preview">
-                    {knowledgeExcerpt(card.content) || "暂无正文"}
+                    <Highlight text={knowledgePreview(card, search) || "暂无正文"} query={search}/>
                   </p>
                   <div className="kl-card-meta">
                     <span className="kl-card-space" title={card.projects?.join("、")}>
-                      <Folder size={13} aria-hidden="true" />
                       <span>{card.projects?.[0] || "未归入空间"}</span>
                       {card.projects && card.projects.length > 1 && <small>+{card.projects.length - 1}</small>}
                     </span>
@@ -491,7 +628,7 @@ export default function KnowledgeLibrary(p: Props) {
                     </time>
                   </div>
                 </Link>
-                <DropdownMenu>
+                {!selecting && <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <IconButton
                       className="kl-card-menu"
@@ -526,7 +663,7 @@ export default function KnowledgeLibrary(p: Props) {
                       移入回收站
                     </DropdownMenuItem>
                   </DropdownMenuContent>
-                </DropdownMenu>
+                </DropdownMenu>}
               </article>
             ))}
           </div>
@@ -561,104 +698,10 @@ export default function KnowledgeLibrary(p: Props) {
       className="kl-workspace"
       data-detail={p.detailVisible}
       data-focused={p.focused}
-      data-split={split}
+      data-split={split} data-rail={wide && !p.detailVisible}
     >
-      <aside className="kl-nav" aria-label="知识导航">
-        <Button
-          variant="ghost"
-          className="kl-nav-item kl-nav-home"
-          data-active={!p.project && p.status === "all" && p.filters.length === 0}
-          onClick={p.onReset}
-        >
-          <Layers3 size={18} />
-          <span>全部知识</span>
-        </Button>
-        <div className="kl-nav-section kl-nav-spaces">
-          <div className="kl-section-line">
-            <span className="kl-eyebrow">
-              空间
-            </span>
-            <button
-              className="kl-icon"
-              onClick={p.onManageSpaces}
-              aria-label="管理空间"
-              title="管理空间"
-            >
-              <FolderCog size={15} />
-            </button>
-          </div>
-          {p.spaces.length > 6 && (
-            <label className="kl-space-search">
-              <Search size={13} />
-              <Input
-                aria-label="查找空间"
-                placeholder="查找空间"
-                value={spaceQuery}
-                onChange={(event) => setSpaceQuery(event.target.value)}
-              />
-            </label>
-          )}
-          <div className="kl-space-list">
-            {visibleSpaces.map((space) => (
-              <button
-                key={space.name}
-                className="kl-nav-item"
-                data-active={p.project === space.name}
-                onClick={() =>
-                  p.onProject(p.project === space.name ? "" : space.name)
-                }
-                title={space.description || space.name}
-              >
-                <SpaceIcon {...space} />
-                <span>{space.name}</span>
-                <small>{space.count}</small>
-              </button>
-            ))}
-            {p.spaces.length === 0 && (
-              <button className="kl-nav-empty" onClick={p.onManageSpaces}>
-                创建主题或项目空间
-                <ArrowUpRight size={14} />
-              </button>
-            )}
-            {p.spaces.length > 0 && visibleSpaces.length === 0 && (
-              <p className="kl-muted-note">没有匹配的空间</p>
-            )}
-          </div>
-        </div>
-        {p.tags.length > 0 && (
-          <div className="kl-nav-section">
-            <div className="kl-section-line">
-              <span className="kl-eyebrow">常用标签</span>
-              <button className="kl-text-button" onClick={p.onFilters}>
-                全部
-              </button>
-            </div>
-            <div className="kl-nav-tags">
-              {p.tags.slice(0, 8).map(({ tag }) => (
-                <button
-                  key={tag}
-                  data-active={p.tag === tag}
-                  onClick={() => p.onTag(p.tag === tag ? "" : tag)}
-                >
-                  <Hash size={12} />
-                  <span>{tag}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-        <div className="kl-nav-footer">
-          <Link
-            to="/knowledge/trash"
-            search={{} as never}
-            className="kl-nav-item"
-          >
-            <Trash2 size={16} />
-            <span>知识回收站</span>
-            <ChevronRight size={14} />
-          </Link>
-        </div>
-      </aside>
+      {!p.detailVisible && header}
+      {!p.detailVisible && wide && rail}
       {split ? <ResponsiveSplit workspace="knowledge" first={library} second={p.detail}/> : <>{library}{p.detailVisible && p.detail}</>}
 
     </div>

@@ -3,6 +3,7 @@ import { Input, Textarea } from "./ui/reading-surface";
 import { Button, IconButton } from "./ui/button";
 import { useReadingScroll } from "../lib/useReadingScroll";
 import { useEffect, useMemo, useRef, useState } from "react";
+import MarkdownTools from "./MarkdownTools";
 import KnowledgeLibrary, { type LibraryFilter } from "./knowledge/KnowledgeLibrary";
 import ReadingActions from "./workspace/ReadingActions";
 import KnowledgeReader from "./knowledge/KnowledgeReader";
@@ -21,7 +22,6 @@ import {
   Minimize2,
   PencilLine,
   Save,
-  BookMarked,
   CalendarDays,
   CheckCircle2,
   ChevronDown,
@@ -63,7 +63,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 import { toast } from "sonner";
 import { useQueryClient } from "@tanstack/react-query";
-import { connectionReturnStorageKey, readLocalStorage, writeLocalStorage, writeSessionStorage } from "../lib/storage";
+import { connectionReturnStorageKey, readLocalStorage, readSessionStorage, writeLocalStorage, writeSessionStorage } from "../lib/storage";
 import { readKnowledgeDraft, removeKnowledgeDraft, writeKnowledgeDraft, type KnowledgeDraftSnapshot } from "../lib/knowledgeDraft";
 import { nextKnowledgeCardStatus } from "../lib/knowledgeStatus";
 import { normalizeReviewContent } from "../lib/reviewContent";
@@ -324,6 +324,7 @@ export default function KnowledgePage({
 }) {
   const [cards, setCards] = useState<KnowledgeCard[]>([]);
   const [detailCard, setDetailCard] = useState<KnowledgeCard | null>(null);
+  const [summaryAvailable, setSummaryAvailable] = useState(false);
   const [summary, setSummary] = useState<api.KnowledgeSummary>({ total: 0, draft: 0, confirmed: 0, outdated: 0, missing_source: 0, missing_project: 0, missing_tags: 0, short_content: 0 });
   const [duplicateCards, setDuplicateCards] = useState<KnowledgeCard[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -371,8 +372,7 @@ export default function KnowledgePage({
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [mobileBatchOpen, setMobileBatchOpen] = useState(false);
   const [density, setDensity] = useState<KnowledgeDensity>(() => {
-    if (typeof window === "undefined") return "comfortable";
-    return readLocalStorage("knowledge-density") === "compact" ? "compact" : "comfortable";
+    return readLocalStorage("knowledge-density") === "comfortable" ? "comfortable" : "compact";
   });
   const [query, setQuery] = useState(initialQuery || "");
   const [mobileView, setMobileView] = useState<KnowledgeView>(initialView || (initialCardId ? "detail" : "list"));
@@ -906,6 +906,7 @@ export default function KnowledgePage({
       ]);
       if (requestId !== cardListRequestRef.current) return;
       setCards(pageResult.cards);
+      setSummaryAvailable(!!summaryResult);
       if (summaryResult) setSummary(summaryResult);
       setTotalCards(pageResult.total);
       setHasMore(pageResult.has_more);
@@ -1244,7 +1245,9 @@ export default function KnowledgePage({
     [tagCounts, parsedTags]
   );
 
+  const readingKey = `knowledge-last-read:${api.getServerUrl()}`;
   const selectCard = (card: KnowledgeCard) => {
+    writeSessionStorage(readingKey, card.id);
     setReaderTab("read");
     setDetailError("");
     setSourceExpanded(false);
@@ -1325,7 +1328,8 @@ export default function KnowledgePage({
           selectCard(full);
         } catch (e) {
           const message = api.getErrorMessage(e);
-          if (fromRelation) toast.error(`无法打开关联知识：${message}`);
+          if (mobileView === "list") toast.error(`无法打开知识：${message}`);
+          else if (fromRelation) toast.error(`无法打开关联知识：${message}`);
           else setDetailError(message);
           return;
         }
@@ -1952,6 +1956,11 @@ export default function KnowledgePage({
           : { label: "查看全部知识条目", onClick: () => changeStatus("all") };
 
   const detailVisible = mobileView === "detail" || !!initialCardId || isNewRoute;
+  // Remember only the ID. Resolve off-page titles through the same read API as related entries.
+  const lastReadId = !detailVisible && !loading && !error ? readSessionStorage(readingKey) : null;
+  const onPage = cards.find(card => card.id === lastReadId);
+  const lastReadLabel = useRelatedKnowledgeLabels(lastReadId && !onPage ? [lastReadId] : []);
+  const lastRead = onPage ?? lastReadLabel.data?.find(card => card.id === lastReadId);
   const awaitingDetail = Boolean(initialCardId && selectedId !== initialCardId);
   const clearSearch = () => {
     setQuery("");
@@ -2027,32 +2036,6 @@ export default function KnowledgePage({
   }, [detailVisible, readerTab, saving, saveState, selectedId, draft, dirty, focused]);
   return (
     <div className="knowledge-hub" data-detail={detailVisible} data-reader-tab={readerTab}>
-      <header className="kl-page-header" hidden={detailVisible}>
-        <div className="kl-page-title">
-          <span className="kl-brand-mark" aria-hidden="true"><BookMarked size={23} strokeWidth={1.7} /></span>
-          <h1>知识库</h1>
-        </div>
-        <div className="kl-page-actions">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button ref={libraryMenuTrigger} size="icon" aria-label="知识库操作">
-                <MoreHorizontal size={20} />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" onCloseAutoFocus={runLibraryOverlayAction}>
-              <DropdownMenuItem onSelect={() => { afterLibraryOverlayClose.current = () => openImport(libraryMenuTrigger.current); }}>
-                <Upload size={16} />导入知识
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => { afterLibraryOverlayClose.current = () => openSpaceManager(libraryMenuTrigger.current); }}>
-                <FolderCog size={16} />管理空间
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem asChild><Link to="/knowledge/trash"><Trash2 size={16} />知识回收站</Link></DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <Button variant="primary" onClick={startNew}><Plus size={18} />新建条目</Button>
-        </div>
-      </header>
       {error && (
         <div
           className="ui-alert-bad mb-4 flex flex-wrap items-center justify-between gap-3"
@@ -2691,6 +2674,31 @@ export default function KnowledgePage({
       </Sheet>
 
       <KnowledgeLibrary
+        actions={
+          <div className="kl-page-actions">
+            <Button className="kl-import" onClick={event => openImport(event.currentTarget)}><Upload size={16}/>导入</Button>
+            <Button variant="primary" onClick={startNew}><Plus size={18} />新建条目</Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button ref={libraryMenuTrigger} size="icon" aria-label="知识库操作">
+                  <MoreHorizontal size={20} />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" onCloseAutoFocus={runLibraryOverlayAction}>
+                <DropdownMenuItem onSelect={() => { afterLibraryOverlayClose.current = () => openImport(libraryMenuTrigger.current); }}>
+                  <Upload size={16} />导入知识
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => { afterLibraryOverlayClose.current = () => openSpaceManager(libraryMenuTrigger.current); }}>
+                  <FolderCog size={16} />管理空间
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem asChild><Link to="/knowledge/trash"><Trash2 size={16} />知识回收站</Link></DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        }
+        lastRead={lastRead}
+        counts={summaryAvailable ? counts : null}
         cards={sortedCards}
         spaces={projectCounts}
         tags={tagCounts}
@@ -3164,6 +3172,10 @@ export default function KnowledgePage({
                             tabIndex={-1}
                             aria-labelledby="knowledge-card-content-label"
                           >
+                            <div className="kl-format">
+                              <MarkdownTools editorRef={knowledgeEditorRef} />
+                              <span>{draft.content.replace(/\s/g, "").length} 字</span>
+                            </div>
                             <CodeMirror
                               value={draft.content}
                               onChange={(value) =>

@@ -6,7 +6,10 @@ import {
   useState,
   type MouseEvent,
 } from "react";
-import WorkspaceHeader from "./workspace/WorkspaceHeader";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useWideLayout } from "../lib/useWideLayout";
+import { Button, IconButton } from "./ui/button";
+import "./journal.css";
 import { Link } from "@tanstack/react-router";
 import {
   DropdownMenu,
@@ -14,10 +17,11 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
 } from "./ui/dropdown-menu";
-import { motion, AnimatePresence } from "framer-motion";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
-  CalendarDays,
+  ChevronLeft,
+  ChevronRight,
+  X,
   CalendarRange,
   Folder,
   List,
@@ -45,21 +49,6 @@ import {
 import { Tabs, TabsList, TabsTrigger } from "./ui/tabs";
 
 const PAGE_SIZE = 20;
-const MONTH_NAMES = [
-  "一月",
-  "二月",
-  "三月",
-  "四月",
-  "五月",
-  "六月",
-  "七月",
-  "八月",
-  "九月",
-  "十月",
-  "十一月",
-  "十二月",
-];
-
 export type HistoryView = "timeline" | "month" | "trash";
 
 interface HistoryPageProps {
@@ -67,7 +56,9 @@ interface HistoryPageProps {
   initialView?: HistoryView;
   initialMonth?: string;
   onViewChange?: (view: HistoryView) => void;
-  onMonthChange?: (month?: string) => void;
+  onMonthChange?: (month: string, tag?: string) => void;
+  activeTag?: string;
+  onWikiLink?: (term: string) => void;
 }
 
 type DetailStatus = "idle" | "loading" | "ready" | "error";
@@ -78,6 +69,8 @@ export default function HistoryPage({
   initialMonth,
   onViewChange,
   onMonthChange,
+  activeTag = "",
+  onWikiLink,
 }: HistoryPageProps) {
   const [view, setView] = useState<HistoryView>(initialView);
   const [articles, setArticles] = useState<ArticleSummary[]>([]);
@@ -111,19 +104,31 @@ export default function HistoryPage({
   const closeTimerRef = useRef<number | null>(null);
   const { confirm, dialog } = useConfirmDialog();
 
-  const groupedArticles = useMemo(
-    () => groupArticlesByTime(articles),
-    [articles],
-  );
+  const wide = useWideLayout();
+  const client = useQueryClient();
+  const scroll = useRef<HTMLDivElement>(null);
+  const lookup = useRef(0);
+  const today = formatDate(new Date());
+  const [browseMonth, setBrowseMonth] = useState(today.slice(0, 7));
+  const calendarMonth = view === "month" ? selectedMonth : browseMonth;
+  const monthQuery = useQuery({
+    queryKey: ["journalMonth", api.getServerUrl(), browseMonth],
+    queryFn: () => api.getArticlesByMonth(Number(browseMonth.slice(0, 4)), Number(browseMonth.slice(5))),
+    enabled: wide && view === "timeline" && !selectedId,
+    staleTime: 15_000,
+  });
+  const calendarRows = view === "month" ? articles : monthQuery.data ?? [];
+  const groupedArticles = useMemo(() => groupArticlesByTime(
+    view === "month" && activeTag ? articles.filter(a => a.tags.includes(activeTag)) : articles,
+  ), [articles, view, activeTag]);
+  const refreshArticles = useCallback(() => {
+    for (const key of [["journalMonth"], ["searchStart"], ["searchArticle"], ["knowledgeSearch", "articles"]])
+      void client.invalidateQueries({ queryKey: key });
+  }, [client]);
 
   useEffect(() => {
     setView(initialView);
   }, [initialView]);
-
-  useEffect(() => {
-    if (initialMonth && initialMonth !== selectedMonth)
-      setSelectedMonth(initialMonth);
-  }, [initialMonth, selectedMonth]);
 
   const closeDetail = useCallback(() => {
     detailRequestRef.current += 1;
@@ -148,6 +153,9 @@ export default function HistoryPage({
 
   useEffect(
     () => () => {
+      ++lookup.current;
+      ++detailRequestRef.current;
+      ++listRequestRef.current;
       if (closeTimerRef.current !== null)
         window.clearTimeout(closeTimerRef.current);
     },
@@ -260,7 +268,10 @@ export default function HistoryPage({
   }, []);
 
   useEffect(() => {
+    ++lookup.current;
+    setDateLookupLoading(false);
     closeDetail();
+    scroll.current?.scrollTo(0, 0);
     if (view === "month") {
       void loadMonthView(initialMonth);
     } else {
@@ -268,7 +279,9 @@ export default function HistoryPage({
     }
   }, [closeDetail, initialMonth, loadMonthView, loadPage, view]);
 
-  const openDetail = useCallback(async (id: string, trigger?: HTMLElement) => {
+  const openDetail = useCallback(async (id: string, trigger?: HTMLElement, loaded?: Article) => {
+    ++lookup.current;
+    setDateLookupLoading(false);
     const activeElement =
       typeof document !== "undefined" &&
       document.activeElement instanceof HTMLElement
@@ -284,13 +297,9 @@ export default function HistoryPage({
     setDetail(null);
     setDetailError("");
     setDetailStatus("loading");
-    const compact =
-      typeof window === "undefined" ||
-      typeof window.matchMedia !== "function" ||
-      window.matchMedia("(max-width: 1279px)").matches;
-    setMobileDetailOpen(compact);
+    setMobileDetailOpen(!wide);
     try {
-      const article = await api.getArticle(id);
+      const article = loaded ?? await api.getArticle(id);
       if (requestId !== detailRequestRef.current) return;
       setDetail(article);
       setDetailStatus("ready");
@@ -299,7 +308,7 @@ export default function HistoryPage({
       setDetailError(api.getErrorMessage(loadError));
       setDetailStatus("error");
     }
-  }, []);
+  }, [wide]);
 
   const retryDetail = useCallback(() => {
     if (selectedId)
@@ -309,11 +318,13 @@ export default function HistoryPage({
   const historyReturnTo = useCallback(() => {
     const search = new URLSearchParams();
     if (view !== "timeline") search.set("historyView", view);
-    if (view === "month" && selectedMonth)
+    if (view === "month" && selectedMonth) {
       search.set("historyMonth", selectedMonth);
+      if (activeTag) search.set("tag", activeTag);
+    }
     const query = search.toString();
     return `/history${query ? `?${query}` : ""}`;
-  }, [selectedMonth, view]);
+  }, [activeTag, selectedMonth, view]);
 
   const handleEdit = useCallback(
     (date: string, event?: MouseEvent<HTMLElement>) => {
@@ -324,13 +335,14 @@ export default function HistoryPage({
   );
 
   const refreshCurrentView = useCallback(() => {
+    refreshArticles();
     const currentView = viewRef.current;
     if (currentView === "month" && selectedMonthRef.current) {
       void loadMonthArticles(selectedMonthRef.current);
     } else if (currentView === "timeline" || currentView === "trash") {
       void loadPage(1, currentView);
     }
-  }, [loadMonthArticles, loadPage]);
+  }, [loadMonthArticles, loadPage, refreshArticles]);
 
   const handleDelete = useCallback(
     async (
@@ -347,14 +359,13 @@ export default function HistoryPage({
       if (!ok) return;
       try {
         await api.deleteArticle(article.id);
+        refreshArticles();
         if (selectedId === article.id) closeDetail();
         setArticles((previous) =>
           previous.filter((item) => item.id !== article.id),
         );
         setTotal((current) => Math.max(0, current - 1));
-        setHasMore(
-          (current) => current || page * PAGE_SIZE < Math.max(0, total - 1),
-        );
+        if (view === "timeline") setHasMore(current => current || page * PAGE_SIZE < Math.max(0, total - 1));
         if (view === "timeline") void loadPage(page, view, false);
         offerArticleUndo(
           { id: article.id, date: article.date },
@@ -370,6 +381,7 @@ export default function HistoryPage({
       loadPage,
       page,
       refreshCurrentView,
+      refreshArticles,
       selectedId,
       total,
       view,
@@ -380,6 +392,7 @@ export default function HistoryPage({
     async (article: ArticleSummary) => {
       try {
         await api.restoreArticle(article.id);
+        refreshArticles();
         setArticles((previous) =>
           previous.filter((item) => item.id !== article.id),
         );
@@ -391,12 +404,14 @@ export default function HistoryPage({
         setError(api.getErrorMessage(restoreError));
       }
     },
-    [loadPage],
+    [loadPage, refreshArticles],
   );
 
   const locateDate = useCallback(
     async (date: string) => {
+      const token = ++lookup.current;
       setJumpDate(date);
+      setDateLookupLoading(false);
       const loadedArticle = articles.find((article) => article.date === date);
       if (loadedArticle) {
         void openDetail(loadedArticle.id);
@@ -405,8 +420,9 @@ export default function HistoryPage({
       setDateLookupLoading(true);
       try {
         const article = await api.getTodayArticle(date);
+        if (token !== lookup.current) return;
         if (article) {
-          void openDetail(article.id);
+          void openDetail(article.id, undefined, article);
         } else {
           toast.info(`${date} 还没有记录`, {
             duration: 5000,
@@ -414,11 +430,12 @@ export default function HistoryPage({
           });
         }
       } catch (lookupError) {
+        if (token !== lookup.current) return;
         toast.error(`查找 ${date} 失败：${api.getErrorMessage(lookupError)}`, {
           duration: 3600,
         });
       } finally {
-        setDateLookupLoading(false);
+        if (token === lookup.current) setDateLookupLoading(false);
       }
     },
     [articles, handleEdit, openDetail],
@@ -438,10 +455,10 @@ export default function HistoryPage({
     (month: string) => {
       if (!isValidMonth(month)) return;
       setSelectedMonth(month);
-      onMonthChange?.(month);
-      if (!onMonthChange) void loadMonthArticles(month);
+      if (onMonthChange) onMonthChange(month);
+      else void loadMonthArticles(month);
     },
-    [loadMonthArticles, onMonthChange],
+    [onMonthChange, loadMonthArticles],
   );
 
   const retryList = useCallback(() => {
@@ -460,110 +477,58 @@ export default function HistoryPage({
   }, [historyReturnTo, onEditDate]);
 
   useEffect(() => {
-    const media = window.matchMedia("(max-width: 1279px)");
-    const update = () =>
-      setMobileDetailOpen(Boolean(selectedId) && media.matches);
-    media.addEventListener("change", update);
-    return () => media.removeEventListener("change", update);
-  }, [selectedId]);
+    setMobileDetailOpen(Boolean(selectedId) && !wide);
+    if (!wide) setFocused(false);
+  }, [selectedId, wide]);
 
   const leaveFocus = useCallback(() => {
     setFocused(false);
     requestAnimationFrame(() => {
-      const panel = document.querySelector<HTMLElement>(".history-detail-pane");
+      const panel = document.querySelector<HTMLElement>(".history-detail-pane .article-detail-body");
       if (panel) panel.scrollTop = focusScrollTop.current;
       focusTrigger.current?.focus({ preventScroll: true });
     });
   }, []);
   useEffect(() => {
-    if (!focused) return;
+    if (!selectedId || !wide) return;
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || document.querySelector('[role="dialog"][data-state="open"], [role="menu"], [role="listbox"]')) return;
       event.preventDefault();
-      leaveFocus();
+      if (focused) leaveFocus();
+      else closeDetail();
     };
     document.addEventListener("keydown", escape);
     return () => document.removeEventListener("keydown", escape);
-  }, [focused, leaveFocus]);
+  }, [focused, leaveFocus, closeDetail, selectedId, wide]);
   return (
-    <div className="ft-page ft-history" data-detail={!!selectedId} data-focused={focused}>
-      <WorkspaceHeader
-        icon={CalendarDays}
-        title={view === "trash" ? "记录回收站" : "记录"}
-        description=""
-        actions={
-          <>
-            <Link
-              to="/search"
-              search={{ scope: "articles" }}
-              className="ui-button-secondary"
-              aria-label="搜索记录"
-            >
-              <Search size={15} />
-              <span>搜索记录</span>
-            </Link>
-            <button
-              type="button"
-              onClick={startToday}
-              className="ui-button-primary"
-            >
-              <PenLine size={15} />
-              写今天
-            </button>
-          </>
-        }
-      />
-      <div className="history-toolbar shrink-0 px-4 sm:px-6 md:px-8 xl:px-6">
-        <div className="history-toolbar-inner flex w-full min-w-0 flex-wrap items-center justify-between gap-3">
-          <Tabs
-            value={view}
-            onValueChange={handleViewChange}
-            className="ft-tabs"
-          >
-            <TabsList
-              aria-label="记录视图"
-              className="history-tabs w-full sm:w-auto"
-            >
-              <TabsTrigger
-                value="timeline"
-                className="history-tab min-w-0 flex-1 sm:flex-none"
-              >
-                <List size={14} aria-hidden="true" /> 时间线
-              </TabsTrigger>
-              <TabsTrigger
-                value="month"
-                className="history-tab min-w-0 flex-1 sm:flex-none"
-              >
-                <CalendarRange size={14} aria-hidden="true" /> 按月份
-              </TabsTrigger>
-              <TabsTrigger
-                value="trash"
-                className="history-tab min-w-0 flex-1 sm:flex-none"
-              >
-                <Trash2 size={14} aria-hidden="true" /> 回收站
-              </TabsTrigger>
-            </TabsList>
-          </Tabs>
-
-          <div className="history-filter-region flex min-w-0 items-center gap-3">
-            {view === "timeline" && (
-              <DatePickerPopover
-                value={jumpDate}
-                onChange={locateDate}
-                label="定位日期"
-                className="history-date-picker w-full sm:w-[178px]"
-              />
-            )}
+    <div className="ft-page journal-page" data-detail={!!selectedId && wide} data-focused={focused && wide}>
+      <header className="jr-top">
+        <h1>记录</h1>
+        <Link to="/search" search={{ scope: "articles" }} className="jr-search" aria-label="搜索记录">
+          <Search size={17} /> 搜索记录
+        </Link>
+        <Button onClick={startToday} variant="primary"><PenLine size={16} />写今天</Button>
+      </header>
+      <div className="jr-toolbar">
+        <Tabs value={view} onValueChange={handleViewChange}>
+          <TabsList aria-label="记录视图">
+            <TabsTrigger value="timeline"><List size={16} />时间线</TabsTrigger>
+            <TabsTrigger value="month"><CalendarRange size={16} />按月份</TabsTrigger>
+            <TabsTrigger value="trash"><Trash2 size={16} />回收站</TabsTrigger>
+          </TabsList>
+        </Tabs>
+        <div className="jr-filters">
+            {view === "timeline" && <DatePickerPopover value={jumpDate} onChange={locateDate}
+              label="定位日期" hideLabel className="jr-date" />}
             {view === "month" && (
-              <label className="history-filter-field block min-w-0 sm:w-[210px]">
-                <span className="history-filter-label">月份</span>
+              <div className="jr-month">
                 {months.length > 0 ? (
                   <Select
                     value={selectedMonth || undefined}
                     onValueChange={handleMonthChange}
                   >
                     <SelectTrigger
-                      className="history-select-trigger"
+                      className="jr-month-picker"
                       aria-label="选择月份"
                     >
                       <CalendarRange size={14} aria-hidden="true" />
@@ -592,7 +557,7 @@ export default function HistoryPage({
                     {loading ? "加载月份…" : "暂无月份"}
                   </div>
                 )}
-              </label>
+              </div>
             )}
             {view === "trash" && (
               <span className="ft-caption">{total} 条可恢复记录</span>
@@ -602,34 +567,19 @@ export default function HistoryPage({
                 正在查找…
               </span>
             )}
-          </div>
         </div>
       </div>
-
-      <div className="history-body flex min-h-0 flex-1 flex-col xl:flex-row">
-        <section
-          className="history-list-pane flex min-h-0 min-w-0 flex-1 flex-col"
-          aria-label="每日记录列表"
-        >
-          <div className="history-list-scroll min-h-0 flex-1 overflow-y-auto px-4 pb-24 pt-5 sm:px-6 sm:pt-6 md:px-8 xl:px-6">
-            <div className="history-list-header">
-              <span className="history-list-title">
-                {view === "trash"
-                  ? "已移入回收站"
-                  : view === "month"
-                    ? selectedMonth
-                      ? formatMonth(selectedMonth)
-                      : "月份记录"
-                    : "最近记录"}
-              </span>
-              <span className="history-list-count">
-                {loading && articles.length === 0
-                  ? "…"
-                  : `${articles.length}${articles.length < total ? ` / ${total}` : ""}`}{" "}
-                条
-              </span>
-            </div>
-
+      <div className="jr-layout">
+        <section className="jr-list" aria-label="每日记录列表" ref={scroll}>
+          {!wide && view === "month" && !!selectedMonth && !loading && (
+            <JournalCalendar month={selectedMonth} rows={articles} today={today}
+              onChoose={a => void openDetail(a.id)} onWrite={handleEdit} />
+          )}
+          {view === "month" && !!activeTag && (
+            <button className="jr-active" onClick={() => onMonthChange?.(selectedMonth)}>
+              #{activeTag} · {groupedArticles.flatMap(g => g.items).length} 条 <X size={14} />
+            </button>
+          )}
             {error && (
               <div className="history-error-banner mb-5">
                 <InlineError
@@ -640,56 +590,29 @@ export default function HistoryPage({
               </div>
             )}
 
-            <div className="history-timeline">
-              <div className="history-timeline-line" aria-hidden="true" />
-              <AnimatePresence initial={false}>
-                {groupedArticles.map((group) => (
-                  <section
-                    key={group.key}
-                    className={`history-group ${group.key === "today" ? "is-today" : ""}`}
-                  >
-                    <div className="history-group-rail" aria-hidden="true">
-                      <span
-                        className={`history-group-marker ${group.key === "today" ? "is-today" : ""}`}
-                      />
-                    </div>
-                    <div className="history-group-content">
-                      <div className="history-group-heading">
-                        <h2>{group.label}</h2>
-                        <span>{group.items.length} 条</span>
-                      </div>
-                      <div className="history-group-items">
-                        {group.items.map((article) =>
-                          view === "trash" ? (
-                            <DeletedRecordCard
-                              key={article.id}
-                              article={article}
-                              onRestore={() => void handleRestore(article)}
-                            />
-                          ) : (
-                            <HistoryCard
-                              key={article.id}
-                              article={article}
-                              selected={selectedId === article.id}
-                              onOpen={(event) =>
-                                void openDetail(article.id, event.currentTarget)
-                              }
-                              onEdit={(event) =>
-                                handleEdit(article.date, event)
-                              }
-                              onDelete={(event) =>
-                                void handleDelete(article, event)
-                              }
-                            />
-                          ),
-                        )}
-                      </div>
-                    </div>
-                  </section>
-                ))}
-              </AnimatePresence>
-            </div>
-
+            {groupedArticles.map(group => (
+              <section key={group.key} className="jr-group">
+                <header>
+                  <h2>{group.label}</h2>
+                  {group.key === groupedArticles[0]?.key && (
+                    <span>{view === "timeline" ? `全部 ${total} 条` :
+                      view === "month" ? `${group.items.length} 天 · ${group.items.reduce((sum, a) => sum + a.word_count, 0).toLocaleString()} 字` : ""}
+                    </span>
+                  )}
+                </header>
+                {group.items.map(article => view === "trash" ?
+                  <DeletedRecordCard key={article.id} article={article} onRestore={() => void handleRestore(article)} /> :
+                  <HistoryCard key={article.id} article={article} selected={selectedId === article.id}
+                    today={today}
+                    onOpen={event => void openDetail(article.id, event.currentTarget)}
+                    onEdit={event => handleEdit(article.date, event)}
+                    onDelete={event => void handleDelete(article, event)} />
+                )}
+              </section>
+            ))}
+            {!loading && !error && !!articles.length && !groupedArticles.length && (
+              <p className="jr-muted">没有匹配的记录，点击上方标签可清除筛选。</p>
+            )}
             {loading && articles.length === 0 && (
               <HistoryListLoading
                 label={view === "trash" ? "加载回收站…" : "加载记录…"}
@@ -712,51 +635,50 @@ export default function HistoryPage({
                   : `加载更多（还剩 ${Math.max(0, total - articles.length)} 条）`}
               </button>
             )}
-          </div>
         </section>
-
-        {selectedId && (
-          <section
-            className="history-detail-pane hidden min-h-0 min-w-0 flex-1 xl:flex"
-            aria-label="记录详情"
-          >
-            <AnimatePresence mode="wait" initial={false}>
-              {selectedId && detailStatus === "loading" && (
-                <DetailLoading key="loading" />
-              )}
-              {selectedId && detailStatus === "error" && (
-                <DetailError
-                  key="error"
-                  message={detailError}
-                  onRetry={retryDetail}
+        {wide && !selectedId && view !== "trash" && !!calendarMonth && (
+          <aside className="jr-rail">
+            {view === "timeline" && monthQuery.isError
+              ? <InlineError message={api.getErrorMessage(monthQuery.error)} onRetry={() => void monthQuery.refetch()} />
+              : <JournalCalendar month={calendarMonth} today={today} rows={calendarRows}
+                  loading={view === "timeline" ? monthQuery.isPending : loading}
+                  onChoose={article => void openDetail(article.id)} onWrite={handleEdit}
+                  onShift={view === "timeline" ? setBrowseMonth : undefined}
+                  onTag={onMonthChange ? tag => onMonthChange(calendarMonth, tag) : undefined} active={activeTag} />}
+          </aside>
+        )}
+        {selectedId && wide && (
+          <section className="history-detail-pane jr-detail" aria-label="记录详情">
+            {selectedId && detailStatus === "loading" && (
+              <DetailLoading key="loading" />
+            )}
+            {selectedId && detailStatus === "error" && (
+              <DetailError
+                key="error"
+                message={detailError}
+                onRetry={retryDetail}
+                onClose={closeDetail}
+              />
+            )}
+            {selectedId && detailStatus === "ready" && detail && (
+              <div key={detail.id}>
+                <ArticleDetail
+                  onWikiLink={onWikiLink}
+                  article={detail}
+                  focused={focused}
+                  onToggleFocus={() => {
+                    if (focused) { leaveFocus(); return; }
+                    focusTrigger.current = document.activeElement as HTMLElement;
+                    focusScrollTop.current = document.querySelector<HTMLElement>(".history-detail-pane .article-detail-body")?.scrollTop || 0;
+                    setFocused(true);
+                  }}
+                  mode="panel"
                   onClose={closeDetail}
+                  onEdit={(date) => handleEdit(date)}
+                  onDelete={(article) => void handleDelete(article)}
                 />
-              )}
-              {selectedId && detailStatus === "ready" && detail && (
-                <motion.div
-                  key={detail.id}
-                  initial={{ opacity: 0, x: 18 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={{ opacity: 0, x: 18 }}
-                  className="min-h-full w-full"
-                >
-                  <ArticleDetail
-                    article={detail}
-                    focused={focused}
-                    onToggleFocus={() => {
-                      if (focused) { leaveFocus(); return; }
-                      focusTrigger.current = document.activeElement as HTMLElement;
-                      focusScrollTop.current = document.querySelector<HTMLElement>(".history-detail-pane")?.scrollTop || 0;
-                      setFocused(true);
-                    }}
-                    mode="panel"
-                    onClose={closeDetail}
-                    onEdit={(date) => handleEdit(date)}
-                    onDelete={(article) => void handleDelete(article)}
-                  />
-                </motion.div>
-              )}
-            </AnimatePresence>
+              </div>
+            )}
           </section>
         )}
       </div>
@@ -767,64 +689,55 @@ export default function HistoryPage({
           if (!open) closeDetail();
         }}
       >
-        <AnimatePresence>
-          {mobileDetailOpen && selectedId && (
-            <Dialog.Portal>
-              <Dialog.Overlay className="ui-overlay fixed inset-0 z-50 data-[state=open]:animate-fade-in" />
-              <Dialog.Content
-                asChild
-                onCloseAutoFocus={(event) => {
-                  if (!detailTriggerRef.current) return;
-                  event.preventDefault();
-                  detailTriggerRef.current.focus({preventScroll:true});
+        {mobileDetailOpen && selectedId && (
+          <Dialog.Portal>
+            <Dialog.Overlay className="ui-overlay fixed inset-0 z-50 data-[state=open]:animate-fade-in" />
+            <Dialog.Content
+              asChild
+              onCloseAutoFocus={(event) => {
+                if (!detailTriggerRef.current) return;
+                event.preventDefault();
+                detailTriggerRef.current.focus({preventScroll:true});
+              }}
+            >
+              <div
+                className="history-detail-dialog-frame fixed inset-0 z-50 outline-hidden"
+                onClick={(event) => {
+                  if (event.target === event.currentTarget) closeDetail();
                 }}
               >
-                <motion.div
-                  className="history-detail-dialog-frame fixed inset-0 z-50 outline-hidden"
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.14 }}
-                  onClick={(event) => {
-                    if (event.target === event.currentTarget) closeDetail();
-                  }}
+                <Dialog.Title className="sr-only">
+                  {detail?.title || "每日记录详情"}
+                </Dialog.Title>
+                <Dialog.Description className="sr-only">
+                  查看、编辑或将这条每日记录移入回收站。
+                </Dialog.Description>
+                <div
+                  className="history-detail-dialog-surface ui-modal-surface absolute overflow-y-auto"
                 >
-                  <Dialog.Title className="sr-only">
-                    {detail?.title || "每日记录详情"}
-                  </Dialog.Title>
-                  <Dialog.Description className="sr-only">
-                    查看、编辑或将这条每日记录移入回收站。
-                  </Dialog.Description>
-                  <motion.div
-                    className="history-detail-dialog-surface ui-modal-surface absolute overflow-y-auto"
-                    initial={{ opacity: 0, y: 18 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: 12 }}
-                    transition={{ duration: 0.16, ease: "easeOut" }}
-                  >
-                    {detailStatus === "loading" && <DetailLoading />}
-                    {detailStatus === "error" && (
-                      <DetailError
-                        message={detailError}
-                        onRetry={retryDetail}
-                        onClose={closeDetail}
-                      />
-                    )}
-                    {detailStatus === "ready" && detail && (
-                      <ArticleDetail
-                        article={detail}
-                        mode="panel"
-                        onClose={closeDetail}
-                        onEdit={(date) => handleEdit(date)}
-                        onDelete={(article) => void handleDelete(article)}
-                      />
-                    )}
-                  </motion.div>
-                </motion.div>
-              </Dialog.Content>
-            </Dialog.Portal>
-          )}
-        </AnimatePresence>
+                  {detailStatus === "loading" && <DetailLoading />}
+                  {detailStatus === "error" && (
+                    <DetailError
+                      message={detailError}
+                      onRetry={retryDetail}
+                      onClose={closeDetail}
+                    />
+                  )}
+                  {detailStatus === "ready" && detail && (
+                    <ArticleDetail
+                      onWikiLink={onWikiLink}
+                      article={detail}
+                      mode="panel"
+                      onClose={closeDetail}
+                      onEdit={(date) => handleEdit(date)}
+                      onDelete={(article) => void handleDelete(article)}
+                    />
+                  )}
+                </div>
+              </div>
+            </Dialog.Content>
+          </Dialog.Portal>
+        )}
       </Dialog.Root>
       {dialog}
     </div>
@@ -935,6 +848,7 @@ function DetailError({
 
 function HistoryCard({
   article,
+  today,
   selected,
   onOpen,
   onEdit,
@@ -942,75 +856,34 @@ function HistoryCard({
 }: {
   article: ArticleSummary;
   selected: boolean;
+  today: string;
   onOpen: (event: MouseEvent<HTMLButtonElement>) => void;
   onEdit: (event?: MouseEvent<HTMLButtonElement>) => void;
   onDelete: (event?: MouseEvent<HTMLButtonElement>) => void;
 }) {
-  const spaces = article.spaces || [];
-  const tags = article.tags || [];
-  const preview = cleanPreview(article.preview);
+  const date = new Date(article.date + "T12:00:00");
+  const spaces = article.spaces ?? [];
+  const yesterday = new Date(today + "T12:00:00");
+  yesterday.setDate(yesterday.getDate() - 1);
+  const relative = article.date === today ? "今天" : article.date === formatDate(yesterday) ? "昨天" : "";
   return (
-    <motion.div
-      initial={false}
-      className={`history-card group ${selected ? "history-card-selected" : ""}`}
-    >
-      <button
-        type="button"
-        onClick={onOpen}
-        aria-label={`打开 ${article.date} ${article.title || "无标题"} 详情`}
-        className="history-card-main flex w-full min-w-0 flex-col text-left outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--ui-focus)]/40"
-      >
-        <div className="history-card-topline">
-          <time className="history-card-date" dateTime={article.date}>
-            {formatShortDate(article.date)}
-          </time>
-          {article.mood && (
-            <span className="history-card-mood" aria-label="当天心情">
-              {article.mood}
-            </span>
-          )}
-        </div>
-        <h3
-          className={`history-card-title break-words ${article.title?.trim() ? "" : "is-empty"}`}
-        >
-          {article.title || "(无标题)"}
-        </h3>
-        <p
-          className={`history-card-preview line-clamp-2 break-words ${preview ? "" : "is-empty"}`}
-        >
-          {preview || "暂无正文摘要"}
-        </p>
+    <article className="jr-entry" data-selected={selected} data-today={article.date === today}>
+      <button type="button" onClick={onOpen} aria-label={`打开 ${article.date} ${article.title || "无标题"} 详情`} className="jr-open">
+        <time dateTime={article.date}><b>{article.date.slice(-2)}</b>{relative || "周" + "日一二三四五六"[date.getDay()]}</time>
+        <span className="jr-copy">
+          <strong>{article.title || "无标题"} {article.mood && <span>{article.mood}</span>}</strong>
+          <span className="jr-summary">{cleanPreview(article.preview) || "暂无正文摘要"}</span>
+          <span className="jr-meta">
+            {spaces.slice(0, 2).map(s => <span key={s}><Folder size={13} />{s}</span>)}
+            {article.tags.slice(0, 3).map(t => <span key={t}>#{t}</span>)}
+            {spaces.length > 2 || article.tags.length > 3
+              ? <span>+{Math.max(0, spaces.length - 2) + Math.max(0, article.tags.length - 3)}</span> : null}
+            <span>{article.word_count.toLocaleString()} 字</span>
+          </span>
+        </span>
       </button>
-      <div
-        className={`history-card-footer ${spaces.length > 0 || tags.length > 0 ? "" : "is-actions-only"}`}
-      >
-        <div
-          className="history-card-context flex min-w-0 flex-wrap gap-1.5"
-          aria-label="记录所属空间和主题"
-        >
-          {spaces.slice(0, 2).map((space) => (
-            <span
-              key={space}
-              className="history-card-chip history-card-chip-space"
-            >
-              <Folder size={11} className="shrink-0" />{" "}
-              <span className="truncate">{space}</span>
-            </span>
-          ))}
-          {tags.slice(0, 3).map((tag) => (
-            <span key={tag} className="history-card-chip">
-              #{tag}
-            </span>
-          ))}
-          {(spaces.length > 2 || tags.length > 3) && (
-            <span className="history-card-more">
-              +{Math.max(0, spaces.length - 2) + Math.max(0, tags.length - 3)}
-            </span>
-          )}
-        </div>
-        <CardActions onEdit={onEdit} onDelete={onDelete} date={article.date} />
-      </div>
-    </motion.div>
+      <CardActions onEdit={onEdit} onDelete={onDelete} date={article.date} />
+    </article>
   );
 }
 
@@ -1066,8 +939,7 @@ function DeletedRecordCard({
   onRestore: () => void;
 }) {
   return (
-    <motion.div
-      initial={false}
+    <div
       className="history-trash-card flex min-w-0 items-start justify-between gap-3"
     >
       <div className="min-w-0">
@@ -1094,7 +966,7 @@ function DeletedRecordCard({
       >
         <RotateCcw size={13} /> 恢复
       </button>
-    </motion.div>
+    </div>
   );
 }
 
@@ -1113,11 +985,6 @@ function cleanPreview(value: string): string {
 }
 
 function groupArticlesByTime(articles: ArticleSummary[]) {
-  const today = new Date();
-  const todayKey = formatDate(today);
-  const yesterday = new Date(today);
-  yesterday.setDate(yesterday.getDate() - 1);
-  const yesterdayKey = formatDate(yesterday);
   const groups = new Map<
     string,
     { key: string; label: string; items: ArticleSummary[] }
@@ -1126,19 +993,8 @@ function groupArticlesByTime(articles: ArticleSummary[]) {
   for (const article of [...articles].sort((a, b) =>
     b.date.localeCompare(a.date),
   )) {
-    const month = article.date.slice(0, 7);
-    const key =
-      article.date === todayKey
-        ? "today"
-        : article.date === yesterdayKey
-          ? "yesterday"
-          : month;
-    const label =
-      key === "today"
-        ? "今天"
-        : key === "yesterday"
-          ? "昨天"
-          : formatMonth(month);
+    const key = article.date.slice(0, 7);
+    const label = formatMonth(key);
     if (!groups.has(key)) groups.set(key, { key, label, items: [] });
     groups.get(key)!.items.push(article);
   }
@@ -1165,9 +1021,64 @@ function monthKey(month: ArchiveMonth): string {
 function formatMonth(value: string): string {
   if (!isValidMonth(value)) return value;
   const [year, month] = value.split("-").map(Number);
-  return `${year} 年 ${MONTH_NAMES[month - 1] || `${month} 月`}`;
+  return `${year} 年 ${month} 月`;
 }
 
 function isHistoryView(value: string): value is HistoryView {
   return value === "timeline" || value === "month" || value === "trash";
+}
+
+function JournalCalendar({ month, today, rows, onChoose, onWrite, onShift, onTag, active, loading }: {
+  month: string;
+  today: string;
+  rows: ArticleSummary[];
+  onChoose: (article: ArticleSummary) => void;
+  onWrite: (date: string) => void;
+  onShift?: (month: string) => void;
+  onTag?: (tag?: string) => void;
+  active?: string;
+  loading?: boolean;
+}) {
+  const [year, number] = month.split("-").map(Number);
+  const offset = (new Date(year, number - 1, 1).getDay() + 6) % 7;
+  const days = new Date(year, number, 0).getDate();
+  const index = new Map(rows.map(row => [row.date, row]));
+  const tags = new Map<string, number>();
+  for (const row of rows) {
+    for (const tag of row.tags) tags.set(tag, (tags.get(tag) ?? 0) + 1);
+  }
+  const shift = (n: number) => onShift?.(formatDate(new Date(year, number - 1 + n, 1)).slice(0, 7));
+  return (
+    <div className="jr-calendar" aria-label="记录日历" aria-busy={loading}>
+      <header>
+        <h2>{formatMonth(month)}</h2>
+        {onShift && <>
+          {month !== today.slice(0, 7) && <button onClick={() => onShift(today.slice(0, 7))}>本月</button>}
+          <IconButton variant="ghost" label="上个月" onClick={() => shift(-1)}><ChevronLeft size={16} /></IconButton>
+          <IconButton variant="ghost" label="下个月" onClick={() => shift(1)}><ChevronRight size={16} /></IconButton>
+        </>}
+      </header>
+      <div className="jr-days">
+        {Array.from("一二三四五六日", day => <span key={day}>{day}</span>)}
+        {Array.from({ length: days }, (_, i) => {
+          const date = month + "-" + String(i + 1).padStart(2, "0");
+          const article = index.get(date);
+          return <button key={date} style={i === 0 ? { gridColumnStart: offset + 1 } : undefined}
+            aria-current={date === today ? "date" : undefined} data-written={!!article}
+            title={article?.title || (date > today ? date : "补写记录")}
+            disabled={loading || (!article && date > today)}
+            aria-label={article ? `阅读 ${date} ${article.title}` : date > today ? date : `补写 ${date}`}
+            onClick={() => article ? onChoose(article) : onWrite(date)}>{i + 1}</button>;
+        })}
+      </div>
+      <p>{loading ? "读取中…" : `记录 ${rows.length} 天 · ${rows.reduce((sum, a) => sum + a.word_count, 0).toLocaleString()} 字`}</p>
+      {onTag && tags.size > 0 && <section className="jr-topics">
+        <h2>当月标签</h2>
+        {[...tags].sort((a, b) => b[1] - a[1]).slice(0, 7).map(([tag, count]) =>
+          <button key={tag} aria-pressed={tag === active} onClick={() => onTag(tag === active ? undefined : tag)}>
+            <span>#</span>{tag}<small>{count}</small>
+          </button>)}
+      </section>}
+    </div>
+  );
 }

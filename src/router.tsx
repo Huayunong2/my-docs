@@ -263,12 +263,15 @@ function HistoryRoute() {
     <HistoryPage
       onEditDate={(date, returnTo) => shell.openRecordDate(date, returnTo, true)}
       initialView={search.historyView || "timeline"}
+      activeTag={search.tag}
+      onWikiLink={shell.openSearchTerm}
       initialMonth={search.historyMonth}
       onViewChange={(view) => shell.updateSearch({
         historyView: view === "timeline" ? undefined : view,
         historyMonth: view === "month" ? search.historyMonth : undefined,
+        tag: undefined,
       })}
-      onMonthChange={(month) => shell.updateSearch({ historyMonth: month })}
+      onMonthChange={(month, tag) => shell.updateSearch({ historyView: "month", historyMonth: month, tag })}
     />
   );
 }
@@ -285,12 +288,15 @@ function SearchRoute() {
       onEditDate={date => shell.openRecordDate(date, `${window.location.pathname}${window.location.search}`, true)}
       onOpenKnowledgeCard={shell.openKnowledgeCard}
       initialQuery={search.q}
-      initialNonce={stringNonce(search.q)}
       initialScope={validSearchScope(search.scope)}
       initialPage={search.page}
-      onQueryChange={(query) => shell.updateSearch({ q: query || undefined, page: undefined })}
-      onScopeChange={(scope) => shell.updateSearch({ scope: scope === "articles" ? undefined : scope, page: undefined })}
-      onPageChange={(page) => shell.updateSearch({ page: page > 1 ? page : undefined })}
+      initialTag={search.tag}
+      onChange={(q, scope, page, tag, replace) => shell.updateSearch({
+        q: q || undefined,
+        scope: scope === "all" ? undefined : scope,
+        page: page > 1 ? page : undefined,
+        tag: tag || undefined,
+      }, replace)}
     />
   );
 }

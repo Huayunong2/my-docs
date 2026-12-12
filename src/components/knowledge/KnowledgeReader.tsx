@@ -21,6 +21,7 @@ import { cardStatusLabels, cardTypeLabels } from "../../lib/cardLabels";
 import { knowledgeDate } from "../../lib/knowledgePresentation";
 import { copyText } from "../../lib/clipboard";
 import { toast } from "sonner";
+import MarkdownOutline from "../MarkdownOutline";
 import MarkdownContent from "../MarkdownContent";
 
 interface Props {
@@ -43,6 +44,7 @@ interface Props {
 
 export default function KnowledgeReader(p: Props) {
   const mobile = useMobileLayout();
+  const body = useRef<HTMLDivElement>(null);
   const relationSection = useRef<HTMLElement>(null);
   const showRelations = p.related.length > 0 || p.relatedLoading || p.relatedError;
   const [organizing,setOrganizing]=useState(false);
@@ -96,13 +98,14 @@ export default function KnowledgeReader(p: Props) {
             <Link2 size={16} aria-hidden="true" />
             {showRelations ? `关联知识${p.related.length ? ` · ${p.related.length}` : ""}` : "添加关联"}
           </Button>
+          <MarkdownOutline surface={body} content={p.card.content}/>
         </div>
         <h2 id="knowledge-reading-title" tabIndex={-1}>
           {p.card.title}
         </h2>
         {!mobile && entryInfo}
       </header>
-      <div className="kl-reading-content">
+      <div ref={body} className="kl-reading-content">
         <MarkdownContent content={p.card.content} onWikiLink={p.onWikiLink} />
       </div>
       <div className="kl-reading-resources">

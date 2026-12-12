@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 112" fill="none">
+  <defs>
+    <linearGradient id="light"><stop stop-color="#fcfdff"/><stop offset="1" stop-color="#bbd2ff"/></linearGradient>
+    <linearGradient id="fold" x1="0" y1="0" x2="0.8" y2="0.6"><stop stop-color="#94aafa"/><stop offset="1" stop-color="#f1f4ff"/></linearGradient>
+    <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#ff9663"/><stop offset="1" stop-color="#ffe0ac"/></linearGradient>
+    <path id="star" d="M0-6Q.5-.5 5 0Q.5.5 0 6Q-.5.5-5 0Q-.5-.5 0-6" fill="#faf8df"/>
+  </defs>
+  <g stroke="#92b0fc" stroke-width=".55" opacity=".7">
+    <path d="M-8 92Q82 35 164 65T334 13M-8 98Q82 41 164 71T334 19M-8 104Q82 47 164 77T334 25M-8 110Q82 53 164 83T334 31M-8 116Q82 59 164 89T334 37M-8 122Q82 65 164 95T334 43"/>
+    <ellipse cx="166" cy="75" rx="126" ry="23" transform="rotate(-13 166 75)" stroke-dasharray="3 3"/>
+  </g>
+  <circle cx="227" cy="40" r="25" fill="url(#sky)"/>
+  <use href="#star" x="77" y="40"/><use href="#star" x="185" y="18"/><use href="#star" x="277" y="75"/>
+  <path d="M73 78L135 56L251 74L198 106Z" fill="#152657" opacity=".5"/>
+  <path d="M66 73L119 43L170 57L218 41L255 71L193 101L156 87L121 96Z" fill="#192a63" stroke="#97b9ff" stroke-width="1.4"/>
+  <path d="M69 71L108 40Q130 40 158 64Q195 42 218 42L250 69Q210 75 194 96Q166 80 155 84Q131 84 120 92Z" fill="#aec3ff"/>
+  <path d="M72 69Q102 52 113 35Q143 39 158 62Q183 40 214 36Q225 59 248 66Q210 69 194 93Q168 78 155 82Q134 81 119 88Z" fill="#f4f7ff"/>
+  <path d="M74 64Q108 43 116 29Q144 37 158 62L155 82Q136 74 116 82Z" fill="url(#fold)"/>
+  <path d="M158 62Q180 34 212 30L243 63Q212 65 193 88Q176 79 155 82Z" fill="url(#light)"/>
+  <path d="M82 55Q105 56 121 69Q143 68 155 82Q138 53 114 45Z" fill="#adc0ff"/>
+  <path d="M96 25Q135 22 155 82Q122 55 90 55Z" fill="url(#light)"/>
+  <path d="M155 82Q158 43 202 16L224 53Q176 58 155 82Z" fill="url(#fold)"/>
+  <path d="M155 82Q153 32 172 7L190 42Q165 53 155 82Z" fill="#f9fcff"/>
+  <path d="M155 82Q150 26 128 14L121 45Q148 55 155 82Z" fill="#d4e2ff"/>
+  <path d="M170 64L191 93L192 107L199 101L207 103L203 89Z" fill="#ff925e"/>
+</svg>

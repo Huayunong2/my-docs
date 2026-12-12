@@ -1,0 +1,23 @@
+.md-outline {
+  width: min(22rem, calc(100vw - 24px));
+  max-height: min(60dvh, var(--radix-popover-content-available-height));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px;
+}
+
+.md-outline-title {
+  padding: 8px 12px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ui-text-muted);
+}
+
+.md-outline-list .md-outline-link {
+  justify-content: flex-start;
+  width: 100%;
+  min-height: 44px;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

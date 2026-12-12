@@ -6,6 +6,8 @@ import { toast } from "sonner";
 import type { Article } from "../lib/api";
 import { copyText } from "../lib/clipboard";
 import MarkdownContent from "./MarkdownContent";
+import SearchText from "./SearchText";
+import MarkdownOutline from "./MarkdownOutline";
 import SourceExcerptMatch from "./SourceExcerptMatch";
 
 export default function ArticleDetail({
@@ -15,6 +17,8 @@ export default function ArticleDetail({
   onEdit,
   onDelete,
   highlight = "",
+  searchQuery,
+  onWikiLink,
   returnFocusRef,
   onToggleFocus,
   focused = false,
@@ -27,6 +31,8 @@ export default function ArticleDetail({
   onEdit: (date: string) => void;
   onDelete?: (article: Article) => void;
   highlight?: string;
+  searchQuery?: string;
+  onWikiLink?: (term: string) => void;
   returnFocusRef?: RefObject<HTMLElement | null>;
 }) {
   const [copied, setCopied] = useState(false);
@@ -35,6 +41,7 @@ export default function ArticleDetail({
   const hasTitle = Boolean(article.title?.trim());
   const displayTitle = article.title?.trim() || "(无标题)";
   const readableContent = withoutDuplicateLeadingHeading(article.content, hasTitle ? displayTitle : "");
+  const body = useRef<HTMLDivElement>(null);
   const sourceHeadingRef = useRef<HTMLHeadingElement>(null);
 
   const copyContent = async () => {
@@ -83,17 +90,13 @@ export default function ArticleDetail({
                 查看每日记录详情，可复制、编辑或将这条记录移入回收站。
               </Dialog.Description>
             )}
-            {tags.length > 0 && (
+            {(tags.length > 0 || spaces.length > 0) && (
               <div className="mt-2 flex flex-wrap gap-1.5">
                 {tags.map((tag) => (
                   <span key={tag} className="article-detail-tag">
                     #{tag}
                   </span>
                 ))}
-              </div>
-            )}
-            {spaces.length > 0 && (
-              <div className="mt-2 flex flex-wrap gap-1.5">
                 {spaces.map((space) => (
                   <span key={space} className="article-detail-tag article-detail-space">
                     <Folder size={11} /> {space}
@@ -103,6 +106,7 @@ export default function ArticleDetail({
             )}
           </div>
           <div className="article-detail-actions flex shrink-0 flex-wrap items-center gap-1 self-end" role="group" aria-label="记录操作">
+            <MarkdownOutline surface={body} content={readableContent} scrollSurface />
             <ReadingActions label="记录阅读操作" actions={[
               ...(onToggleFocus ? [{ id:"focus", label:focused ? "退出专注阅读" : "专注阅读", icon:focused ? <Minimize2 size={14}/> : <Maximize2 size={14}/>, onSelect:onToggleFocus }] : []),
               { id:"copy", label:copied ? "已复制记录内容" : "复制记录内容", icon:copied ? <Check size={14}/> : <Copy size={14}/>, onSelect: () => void copyContent() },
@@ -115,10 +119,12 @@ export default function ArticleDetail({
           </div>
         </div>
       </div>
-      <div className="article-detail-body flex-1 overflow-y-auto px-4 py-4 md:px-6 md:py-5">
+      <div ref={body} className="article-detail-body flex-1 overflow-y-auto px-4 py-4 md:px-6 md:py-5">
         <div className="ui-reader">
           <SourceExcerptMatch source={article.content} excerpt={highlight} />
-          <MarkdownContent content={readableContent} />
+          {searchQuery
+            ? <SearchText content={readableContent} query={searchQuery} onSearch={onWikiLink} modal />
+            : <MarkdownContent content={readableContent} onWikiLink={onWikiLink} />}
         </div>
       </div>
       <div className="ui-modal-meta ui-soft-divider border-t px-4 py-3 text-xs text-[var(--ui-text-subtle)] md:px-6">

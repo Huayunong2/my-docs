@@ -3,6 +3,8 @@ import {
   isKnowledgeShortcut,
   knowledgeDate,
   knowledgeExcerpt,
+  knowledgeMatch,
+  knowledgePreview,
 } from "./knowledgePresentation";
 
 describe("knowledgeExcerpt", () => {
@@ -78,5 +80,21 @@ describe("technical knowledge previews", () => {
     expect(
       knowledgeExcerpt('<p class="note">结论</p><br><strong>依据</strong>'),
     ).toBe("结论 依据");
+  });
+});
+
+describe("knowledge search preview", () => {
+  const card = { content: "前言".repeat(95) + " 使用 `std::vector<int>` 保存结果", source_excerpt: "来自第 7 章", tags: ["C++"] };
+  it("finds code identifiers beyond the default preview without eating punctuation", () => {
+    expect(knowledgePreview(card, "VECTOR<int>")).toBe("…" + "前言".repeat(4) + " 使用 std::vector<int> 保存结果");
+    expect(knowledgeMatch("C++ [0]", "c++")?.hit).toBe("C++");
+    expect(knowledgeMatch("C++ [0]", "[0]")?.hit).toBe("[0]");
+    expect(knowledgeMatch("C++", ".*")).toBeNull();
+  });
+  it("identifies source and tag hits and falls back to ordinary preview", () => {
+    expect(knowledgePreview(card, "第 7")).toBe("来源 · 来自第 7 章");
+    expect(knowledgePreview(card, "C++")).toBe("标签 · C++");
+    expect(knowledgePreview(card, " ")).toBe(knowledgeExcerpt(card.content));
+    expect(knowledgePreview(card, "not in summary")).toBe(knowledgeExcerpt(card.content));
   });
 });

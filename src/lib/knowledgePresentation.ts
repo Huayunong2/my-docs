@@ -41,3 +41,30 @@ export function isKnowledgeShortcut(
     'input, textarea, select, [contenteditable="true"], [role="textbox"], [role="combobox"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], .cm-editor',
   );
 }
+
+/** Locate a literal match in the server's short preview, retaining a little context. */
+export function knowledgeMatch(text: string, query: string) {
+  const term = query.trim();
+  if (!term) return null;
+  // Treat C++ names, brackets and other punctuation literally.
+  const match = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu").exec(text);
+  if (!match) return null;
+  return { before: text.slice(0, match.index), hit: match[0], after: text.slice(match.index + match[0].length) };
+}
+
+export function knowledgePreview(card: { content: string; source_excerpt: string; tags: string[] }, query: string) {
+  if (!query.trim()) return knowledgeExcerpt(card.content);
+  const body = knowledgeExcerpt(card.content, card.content.length);
+  for (const [label, text] of [
+    ["", body],
+    ["标签 · ", card.tags.join("、")],
+    ["来源 · ", knowledgeExcerpt(card.source_excerpt, card.source_excerpt.length)],
+  ]) {
+    const match = knowledgeMatch(text, query);
+    if (!match) continue;
+    const context = Array.from(match.before);
+    const start = context.length > 17 ? "…" + context.slice(-17).join("") : match.before;
+    return label + start + match.hit + Array.from(match.after).slice(0, 150).join("");
+  }
+  return knowledgeExcerpt(card.content);
+}

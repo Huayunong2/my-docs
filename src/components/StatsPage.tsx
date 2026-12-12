@@ -1,18 +1,17 @@
 import { useMobileLayout } from "../lib/useMobileLayout";
-import { SelectField, SelectItem } from "./ui/select";
+import { Coverage, MoodChart, RecordMetrics, WritingTrend } from "./RecordCharts";
+import { recordStats } from "../lib/recordStats";
 import { Textarea } from "./ui/reading-surface";
 import WeeklyReuse from "./knowledge/WeeklyReuse";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { ReactNode } from "react";
 import MonthPicker from "./workspace/MonthPicker";
-import WorkspaceHeader from "./workspace/WorkspaceHeader";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
 import { Button, IconButton } from "./ui/button";
 import { InlineError, LoadingState } from "./ui/Feedback";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
-  BarChart3,
   BookMarked,
   Brain,
   CalendarRange,
@@ -61,20 +60,13 @@ function ChartTooltip({
   payload,
   label,
   unit,
-  onDateChange,
 }: {
   active?: boolean;
   payload?: Array<{ value?: number | string; name?: string; color?: string }>;
   label?: string | number;
   unit: string;
-  onDateChange?: (date: string | null) => void;
 }) {
   const date = active && typeof label === "string" ? label : null;
-  useEffect(() => {
-    onDateChange?.(date);
-    return () => onDateChange?.(null);
-  }, [date, onDateChange]);
-
   const series = payload?.[0];
   if (!date || !series) return null;
   return (
@@ -85,19 +77,8 @@ function ChartTooltip({
   );
 }
 
-function StatsChart({
-  data,
-  dataKey,
-  label,
-  unit,
-  onDateChange,
-}: {
-  data: Array<{ date: string }>;
-  dataKey: "word_count" | "count";
-  label: string;
-  unit: string;
-  onDateChange?: (date: string | null) => void;
-}) {
+function ReviewChart({ data }: { data: api.DailyReviewCount[] }) {
+  const label = "评分次数";
   return (
     <div className="stats-chart">
       <div className="stats-chart-plot">
@@ -120,12 +101,12 @@ function StatsChart({
               tickFormatter={(value: number) => chartNumber.format(value)}
             />
             <Tooltip
-              content={<ChartTooltip unit={unit} onDateChange={onDateChange} />}
+              content={<ChartTooltip unit="次" />}
               cursor={{ fill: "var(--ui-surface-selected)", radius: 4 }}
               isAnimationActive={false}
             />
             <Bar
-              dataKey={dataKey}
+              dataKey="count"
               name={label}
               fill="var(--ui-accent-solid)"
               activeBar={{ fill: "var(--ui-accent-solid)" }}
@@ -361,33 +342,13 @@ export default function StatsPage({
   const weekReady = Boolean(
     weekReview && loadedWeekDate.current === reviewWeekDate,
   );
-  const writtenDays = overview?.days_written || 0;
-  const exemptedDays = overview?.exempted_days || 0;
-  const coveredDays = writtenDays + exemptedDays;
-  const completion = bounds.daysInMonth
-    ? Math.round((coveredDays / bounds.daysInMonth) * 100)
-    : 0;
   const coreLoading =
     (loading && !overview) || (monthDataChanged && Boolean(overview));
   const coreError = !overview && !loading && Boolean(error);
   const today = todayDate();
   const selectedWeeklyReview = chooseCurrentReview(weeklyReviews);
   const selectedMonthlyReview = chooseCurrentReview(monthlyReviews);
-  const activeDays = useMemo(
-    () => days.filter((day) => day.has_article),
-    [days],
-  );
-  const longestDay = useMemo(
-    () =>
-      activeDays.reduce<MonthDayStats | null>(
-        (best, day) => (!best || day.word_count > best.word_count ? day : best),
-        null,
-      ),
-    [activeDays],
-  );
-  const moodEntries = Object.entries(overview?.mood_counts || {}).sort(
-    (a, b) => b[1] - a[1],
-  );
+  const records = useMemo(() => recordStats(days, today), [days, today]);
   const knowledgeSummary = knowledgeSummaryQuery.data;
   const missingDays = weekReady ? weekReview?.missing_days || [] : [];
   const hasReviewActivity = reviewStats?.daily.some((day) => day.count > 0) ?? false;
@@ -687,11 +648,9 @@ export default function StatsPage({
 
   return (
     <div className="ft-page ft-stats">
-      <WorkspaceHeader
-        icon={BarChart3}
-        title="统计"
-        actionsLabel="月份"
-        actions={
+      <header className="stats-top">
+        <h1>统计</h1>
+        {(statsTab === "records" || statsTab === "generate") && (
           <div className="stats-month-controls">
             <IconButton variant="ghost" label="上个月" onClick={() => shiftMonth(-1)}>
               <ChevronLeft size={18} />
@@ -706,41 +665,25 @@ export default function StatsPage({
             <IconButton variant="ghost" label="下个月" onClick={() => shiftMonth(1)}>
               <ChevronRight size={18} />
             </IconButton>
-            <Button onClick={goCurrentMonth}>本月</Button>
+            {selectedMonthKey !== today.slice(0, 7) && <Button size="small" onClick={goCurrentMonth}>本月</Button>}
           </div>
-        }
-      />
+        )}
+      </header>
       <Tabs value={statsTab} onValueChange={setStatsTab}>
         <div className="stats-toolbar">
-          {mobile ? (
-            <>
-              <SelectField aria-label="统计分类" value={statsTab} onValueChange={setStatsTab}>
-                {statsViews.map(({ key, label }) => (
-                  <SelectItem key={key} value={key}>{label}</SelectItem>
-                ))}
-              </SelectField>
-              <time dateTime={selectedMonthKey}>{formatMonthLabel(year, month)}</time>
-            </>
-          ) : (
-            <TabsList aria-label="统计分类">
-              {statsViews.map(({ key, label, icon: Icon }) => (
-                <TabsTrigger key={key} value={key}>
-                  <Icon size={16} strokeWidth={1.75} aria-hidden="true" />
-                  {label}
-                </TabsTrigger>
-              ))}
-            </TabsList>
-          )}
+          <TabsList aria-label="统计分类">
+            {statsViews.map(({ key, label, icon: Icon }) => (
+              <TabsTrigger key={key} value={key}>
+                <Icon size={16} strokeWidth={1.75} aria-hidden="true" />
+                {label}
+              </TabsTrigger>
+            ))}
+          </TabsList>
         </div>
         <TabsContent
           key={statsTab}
           value={statsTab}
           className="stats-view"
-          {...(mobile ? {
-            role: "region",
-            "aria-label": statsViews.find(({ key }) => key === statsTab)?.label,
-            "aria-labelledby": undefined,
-          } : {})}
         >
           {coreLoading ? (
             <StatsLoadingState monthLabel={formatMonthLabel(year, month)} />
@@ -755,40 +698,18 @@ export default function StatsPage({
               {error && (
                 <InlineError message={`当前显示上次读取的统计。${error}`} onRetry={() => loadStats()} />
               )}
-              {statsTab === "records" && (
+              {statsTab === "records" && overview && (
                 <div className="stats-records stats-grid">
-                  <section className="stats-panel stats-hero stats-coverage" aria-labelledby="stats-coverage-title">
-                    <header className="stats-heading">
-                      <h2 id="stats-coverage-title">记录覆盖率</h2>
-                      <CalendarRange size={19} strokeWidth={1.75} aria-hidden="true" />
-                    </header>
-                    <div className="stats-hero-value">
-                      <strong>{completion}<small>%</small></strong>
-                      <span>{coveredDays} / {bounds.daysInMonth} 天</span>
-                    </div>
-                    <div className="stats-meter" aria-hidden="true">
-                      <i style={{ width: `${writtenDays / bounds.daysInMonth * 100}%` }} />
-                      <i style={{ width: `${exemptedDays / bounds.daysInMonth * 100}%` }} />
-                    </div>
-                    <div className="stats-coverage-legend">
-                      <Metric label="有记录" value={writtenDays} unit="天" />
-                      <Metric label="已设日期状态" value={exemptedDays} unit="天" />
-                    </div>
-                    <div className="stats-metric-strip">
-                      <Metric label="累计字数" value={overview?.total_words || 0} unit="字" />
-                      <Metric
-                        label="连续覆盖"
-                        value={overview?.current_streak || 0}
-                        unit="天"
-                        note={overview?.streak_exempted_days ? `含 ${overview.streak_exempted_days} 天日期状态` : undefined}
-                      />
-                    </div>
-                  </section>
-
+                  <RecordMetrics overview={overview} trend={records.trend} />
+                  <WritingTrend key={selectedMonthKey} month={records} average={overview.avg_words}
+                    onHighlight={setChartDate} onOpen={openDayActions} />
+                  <Coverage counts={records.counts} />
                   <section className="stats-panel stats-calendar" aria-labelledby="stats-calendar-title">
                     <header className="stats-heading">
                       <h2 id="stats-calendar-title">记录月历</h2>
-                      <span className="stats-caption">{formatMonthLabel(year, month)}</span>
+                      <span className="stats-scale" aria-label="字数由少到多">少
+                        {[1, 2, 3, 4].map(level => <i key={level} data-level={level} />)}多
+                      </span>
                     </header>
                     <div className="stats-calendar-weekdays" aria-hidden="true">
                       {weekdays.map((day) => <span key={day}>{day}</span>)}
@@ -801,6 +722,7 @@ export default function StatsPage({
                             day={day}
                             isToday={day.date === today}
                             highlighted={day.date === chartDate}
+                            level={day.has_article ? Math.max(1, Math.ceil(4 * day.word_count / Math.max(records.peak?.word_count ?? 0, 1))) : undefined}
                             mobile={mobile}
                             onEditDate={onEditDate}
                             onOpenDayActions={openDayActions}
@@ -816,46 +738,8 @@ export default function StatsPage({
                       <span><ShieldCheck size={13} aria-hidden="true" />已设日期状态</span>
                       <span><i />未记录</span>
                     </footer>
-                    {moodEntries.length > 0 && (
-                      <div className="stats-moods">
-                        <span>心情记录</span>
-                        <ul>
-                          {moodEntries.map(([mood, count]) => (
-                            <li key={mood}>{mood}<b>{count}</b></li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
                   </section>
-
-                  <section className="stats-panel stats-daily" aria-labelledby="stats-daily-title">
-                    <header className="stats-heading">
-                      <h2 id="stats-daily-title">每日字数</h2>
-                      {longestDay && (
-                        <span className="stats-caption">
-                          峰值 · {formatMonthDay(longestDay.date)} · {longestDay.word_count.toLocaleString()} 字
-                        </span>
-                      )}
-                    </header>
-                    {longestDay ? (
-                      <StatsChart
-                        data={days}
-                        dataKey="word_count"
-                        label="每日字数"
-                        unit="字"
-                        onDateChange={setChartDate}
-                      />
-                    ) : (
-                      <p className="stats-empty">这个月还没有今日记录。</p>
-                    )}
-                    {longestDay && (
-                      <div className="stats-average">
-                        <span>有记录日平均</span>
-                        <strong>{Math.round(overview?.avg_words || 0).toLocaleString()} 字</strong>
-                      </div>
-                    )}
-                  </section>
-
+                  <MoodChart counts={overview.mood_counts} />
                   <section className="stats-panel stats-review-entry" aria-labelledby="stats-review-entry-title">
                     <h2 id="stats-review-entry-title"><Sparkles size={17} strokeWidth={1.75} aria-hidden="true" />周期回顾</h2>
                     <div className="stats-actions">
@@ -897,7 +781,7 @@ export default function StatsPage({
                       <section className="stats-panel stats-activity" aria-labelledby="stats-activity-title">
                         <h2 id="stats-activity-title">近 30 天复习</h2>
                         {hasReviewActivity ? (
-                          <StatsChart data={reviewStats.daily} dataKey="count" label="评分次数" unit="次" />
+                          <ReviewChart data={reviewStats.daily} />
                         ) : (
                           <p className="stats-empty">
                             {hasMemoryReviewData ? "近 30 天暂无记忆复习。" : "开始复习后即可查看趋势。"}
@@ -923,7 +807,7 @@ export default function StatsPage({
                         )}
                       </section>
 
-                      <details className="stats-panel stats-disclosure stats-heatmap">
+                      <details open className="stats-panel stats-disclosure stats-heatmap">
                         <summary>
                           <CalendarRange size={16} aria-hidden="true" />
                           一年复习热力图
@@ -936,21 +820,7 @@ export default function StatsPage({
                         ) : !heatmap.some((day) => day.count > 0) ? (
                           <p className="stats-empty">首次记忆复习后开始记录。</p>
                         ) : (
-                          <div className="stats-heatmap-scroll" role="region" aria-label="每日复习次数" tabIndex={0}>
-                            <div className="stats-heatmap-cells" role="list">
-                              {heatmap.map((day) => (
-                                <span
-                                  key={day.date}
-                                  role="listitem"
-                                  aria-label={`${formatDateLabel(day.date)}，${day.count} 次`}
-                                  title={`${formatDateLabel(day.date)} · ${day.count} 次`}
-                                  style={day.count ? {
-                                    background: `color-mix(in srgb, var(--ui-accent-solid) ${Math.min(100, 25 + day.count * 12)}%, var(--ui-surface-inset))`,
-                                  } : undefined}
-                                />
-                              ))}
-                            </div>
-                          </div>
+                          <ReviewHeatmap days={heatmap} />
                         )}
                       </details>
                     </div>
@@ -978,11 +848,17 @@ export default function StatsPage({
                       />
                     )}
                     {knowledgeSummary ? (
-                      <div className="stats-metric-strip">
-                        <Metric label="待确认" value={knowledgeSummary.draft} />
-                        <Metric label="已沉淀" value={knowledgeSummary.confirmed} />
-                        <Metric label="已过时" value={knowledgeSummary.outdated} />
-                      </div>
+                      <>
+                        {knowledgeSummary.total > 0 && <div className="stats-split" aria-hidden="true">
+                          {[knowledgeSummary.draft, knowledgeSummary.confirmed, knowledgeSummary.outdated].map((value, i) =>
+                            <i key={i} style={{ flex: value }} />)}
+                        </div>}
+                        <div className="stats-metric-strip">
+                          <Metric label="待确认" value={knowledgeSummary.draft} />
+                          <Metric label="已沉淀" value={knowledgeSummary.confirmed} />
+                          <Metric label="已过时" value={knowledgeSummary.outdated} />
+                        </div>
+                      </>
                     ) : knowledgeSummaryQuery.isPending ? (
                       <LoadingState label="正在读取知识统计…" rows={1} />
                     ) : null}
@@ -1128,6 +1004,8 @@ export default function StatsPage({
                   </Dialog.Title>
                   <Dialog.Description className="mt-1 text-xs leading-5 text-[var(--ui-text-muted)]">
                     {formatDateLabel(dayActionTarget.date)}
+                    {dayActionTarget.has_article ? ` · ${dayActionTarget.word_count.toLocaleString()} 字 ${dayActionTarget.mood} ${dayActionTarget.title}`
+                      : dayActionTarget.exemption ? ` · ${dayActionTarget.exemption.reason} ${dayActionTarget.exemption.note}` : ""}
                   </Dialog.Description>
                 </div>
                 <Dialog.Close asChild>
@@ -1262,6 +1140,49 @@ export default function StatsPage({
 }
 
 
+function ReviewHeatmap({ days }: { days: api.DailyReviewCount[] }) {
+  const [selected, setSelected] = useState<api.DailyReviewCount>();
+  const latest = days[days.length - 1];
+  const active = selected ?? latest;
+  const offset = (new Date(days[0].date + "T12:00:00").getDay() + 6) % 7;
+  const max = Math.max(...days.map(day => day.count));
+  const scroller = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const element = scroller.current;
+    if (element) element.scrollLeft = element.scrollWidth;
+  }, [latest.date]);
+  return (
+    <div>
+      <div className="stats-heatmap-scroll" ref={scroller} role="region" aria-label="每日复习次数" tabIndex={0}>
+        <div className="stats-heatmap-cells" role="list">
+          {days.map((day, i) => {
+            const column = Math.floor((i + offset) / 7) + 1;
+            const row = (i + offset) % 7 + 1;
+            return (
+              <span key={day.date} role="listitem"
+                aria-label={`${formatDateLabel(day.date)}，${day.count} 次`}
+                data-month={row === 1 && Number(day.date.slice(-2)) <= 7 && i < days.length - 10
+                  ? Number(day.date.slice(5, 7)) + "月" : undefined}
+                data-active={active.date === day.date || undefined}
+                onPointerEnter={() => setSelected(day)}
+                onClick={() => setSelected(day)}
+                style={{
+                  gridColumn: column,
+                  gridRow: row,
+                  background: day.count
+                    ? `color-mix(in srgb, var(--stats-ink) ${20 + 80 * day.count / max}%, var(--ui-surface-inset))`
+                    : undefined,
+                }}
+              />
+            );
+          })}
+        </div>
+      </div>
+      <p className="stats-caption">{formatDateLabel(active.date)} · 评分 {active.count} 次</p>
+    </div>
+  );
+}
+
 function StatsLoadingState({ monthLabel }: { monthLabel: string }) {
   return (
     <div role="status" aria-live="polite">
@@ -1340,6 +1261,7 @@ function CalendarDay({
   day,
   isToday,
   highlighted,
+  level,
   mobile,
   onEditDate,
   onOpenDayActions,
@@ -1348,6 +1270,7 @@ function CalendarDay({
   day: MonthDayStats;
   isToday: boolean;
   highlighted: boolean;
+  level?: number;
   mobile: boolean;
   onEditDate: (date: string) => void;
   onOpenDayActions: (day: MonthDayStats, origin: HTMLButtonElement) => void;
@@ -1371,6 +1294,7 @@ function CalendarDay({
       data-calendar-cell="day"
       data-date={day.date}
       data-written={day.has_article || undefined}
+      data-level={level}
       data-exempt={Boolean(exemption) || undefined}
       data-today={isToday || undefined}
       data-highlighted={highlighted || undefined}
@@ -1395,7 +1319,6 @@ function CalendarDay({
         <span className="stats-day-number" aria-hidden="true">{Number(day.date.slice(-2))}</span>
         {day.has_article && (
           <>
-            <FileText className="stats-day-icon" size={14} strokeWidth={1.75} aria-hidden="true" />
             <span className="stats-day-meta" aria-hidden="true">
               <span>{day.word_count.toLocaleString()} 字</span>
               {day.mood && <span>{day.mood}</span>}

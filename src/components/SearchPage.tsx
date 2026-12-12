@@ -1,37 +1,34 @@
-import { Input } from "./ui/reading-surface";
-import { useEffect, useState, useCallback, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import WorkspaceHeader from "./workspace/WorkspaceHeader";
-import { ReviewViewerModal } from "./reviews/ReviewShared";
-import { knowledgeExcerpt } from "../lib/knowledgePresentation";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  AlertTriangle,
-  BookMarked,
-  ChevronLeft,
-  ChevronRight,
-  FileText,
-  Search,
-  SearchX,
-  BookOpenText,
-  X,
-  LoaderCircle,
-  ArrowUpRight,
+  ArrowDown, ArrowUp, ArrowUpRight, BookMarked, BookOpenText, ChevronLeft, ChevronRight,
+  Clock3, CornerDownLeft, FileText, History, Layers3, LoaderCircle, PenLine, Search, SearchX, X,
 } from "lucide-react";
 import * as api from "../lib/api";
-import type { Article, ArticleSummary, KnowledgeCard } from "../lib/api";
 import { offerArticleUndo } from "../lib/articleUndo";
 import { cardStatusLabels, cardTypeLabels } from "../lib/cardLabels";
+import { knowledgePreview, knowledgeDate } from "../lib/knowledgePresentation";
+import { addTerm, excerptNear, recentTerms, searchHits, type SearchHit, type SearchScope } from "../lib/searchResults";
+import { readSessionStorage, writeSessionStorage, removeSessionStorage } from "../lib/storage";
+import { useWideLayout } from "../lib/useWideLayout";
 import ArticleDetail from "./ArticleDetail";
-import { useConfirmDialog } from "./ui/Feedback";
+import SearchText from "./SearchText";
+import { ReviewViewerModal } from "./reviews/ReviewShared";
+import { InlineError, LoadingState, useConfirmDialog } from "./ui/Feedback";
+import { Button, IconButton } from "./ui/button";
+import { Input } from "./ui/reading-surface";
 import { Tabs, TabsList, TabsTrigger } from "./ui/tabs";
-import {
-  keepPreviousData,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import "./search.css";
 
-type SearchTab = "articles" | "cards" | "reviews";
-const searchQueryStaleTime = 30_000;
+const scopes = {
+  all: { label: "全部", Icon: Layers3 },
+  articles: { label: "记录", Icon: FileText },
+  cards: { label: "知识", Icon: BookMarked },
+  reviews: { label: "复盘", Icon: BookOpenText },
+};
+const scopeKeys = Object.keys(scopes) as SearchScope[];
+const staleTime = 30_000;
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -70,622 +67,379 @@ function HighlightText({ text, query }: { text: string; query: string }) {
   );
 }
 
-export default function SearchPage({
-  onEditDate,
-  onOpenKnowledgeCard,
-  initialQuery,
-  initialNonce,
-  initialScope,
-  initialPage,
-  onQueryChange,
-  onScopeChange,
-  onPageChange,
-}: {
+type Props = {
   onEditDate: (date: string) => void;
   onOpenKnowledgeCard: (cardId: string) => void;
   initialQuery?: string;
-  initialNonce?: number;
-  initialScope?: SearchTab;
+  initialScope?: SearchScope;
   initialPage?: number;
-  onQueryChange?: (query: string) => void;
-  onScopeChange?: (scope: SearchTab) => void;
-  onPageChange?: (page: number) => void;
-}) {
-  const [reviewDetail, setReviewDetail] = useState<api.Review | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const resultRef = useRef<HTMLDivElement>(null);
-  const detailTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const detailRequest = useRef(0);
-  const [openingId, setOpeningId] = useState("");
-  const composing = useRef(false);
-  const [tab, setTab] = useState<SearchTab>(initialScope || "articles");
-  const [query, setQuery] = useState(initialQuery || "");
-  const [submittedQuery, setSubmittedQuery] = useState(
-    initialQuery?.trim() || "",
-  );
-  const [cardPage, setCardPage] = useState(initialPage || 1);
-  const [detail, setDetail] = useState<Article | null>(null);
-  const [activeTag, setActiveTag] = useState("");
-  const [actionError, setActionError] = useState("");
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  initialTag?: string;
+  onChange: (query: string, scope: SearchScope, page: number, tag?: string, replace?: boolean) => void;
+};
+
+function cardPageOptions(q: string, page: number) {
+  return {
+    queryKey: api.knowledgeQueryKeys.search("cards", q, page),
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
+      api.queryKnowledgeCards({ q, page, page_size: 24, sort: "updated" }, { signal }),
+    staleTime,
+  };
+}
+
+export default function SearchPage({
+  initialQuery = "", initialScope: scope = "all", initialPage = 1, initialTag = "",
+  onChange, onOpenKnowledgeCard, onEditDate,
+}: Props) {
+  const q = initialQuery.trim();
+  const page = scope === "all" || scope === "articles" ? 1 : initialPage;
+  const tag = scope === "articles" ? initialTag : "";
+  const wide = useWideLayout();
+  const client = useQueryClient();
   const { confirm, dialog } = useConfirmDialog();
-  const queryClient = useQueryClient();
+  const server = api.getServerUrl();
+  const historyKey = "search-terms:" + server;
+  const [recent, setRecent] = useState(() => recentTerms(readSessionStorage(historyKey)));
+  const [input, setInput] = useState(q);
+  const [composing, setComposing] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  const [detail, setDetail] = useState<api.Article | null>(null);
+  const [review, setReview] = useState<api.Review | null>(null);
+  const [error, setError] = useState("");
+  const [opening, setOpening] = useState("");
+  const request = useRef(0);
+  const [selection, setSelection] = useState("");
+  const [keyboard, setKeyboard] = useState(false);
+  const locationKey = JSON.stringify([server, q, scope, page, tag]);
+  const positionKey = "search-return";
 
-  const normalizedQuery = submittedQuery.trim();
-  const articlesQuery = useQuery({
-    queryKey: api.knowledgeQueryKeys.search("articles", normalizedQuery),
-    queryFn: ({ signal }) => api.searchArticles(normalizedQuery, { signal }),
-    enabled: tab === "articles" && !!normalizedQuery,
-    placeholderData: keepPreviousData,
-    staleTime: searchQueryStaleTime,
-  });
-  const cardsQuery = useQuery({
-    queryKey: api.knowledgeQueryKeys.search("cards", normalizedQuery, cardPage),
-    queryFn: ({ signal }) =>
-      api.queryKnowledgeCards(
-        { q: normalizedQuery, page: cardPage, page_size: 24, sort: "updated" },
-        { signal },
-      ),
-    enabled: tab === "cards" && !!normalizedQuery,
-    placeholderData: keepPreviousData,
-    staleTime: searchQueryStaleTime,
-  });
-  const results: ArticleSummary[] = normalizedQuery
-    ? articlesQuery.data || []
-    : [];
-  const cardResults: KnowledgeCard[] = normalizedQuery
-    ? cardsQuery.data?.cards || []
-    : [];
-  const cardTotal = normalizedQuery ? cardsQuery.data?.total || 0 : 0;
-  const cardHasMore = normalizedQuery
-    ? cardsQuery.data?.has_more || false
-    : false;
-  const cardPageLagging = cardsQuery.isPlaceholderData;
-  const reviewsQuery = useQuery({
-    queryKey: ["unifiedSearch", "reviews", normalizedQuery, cardPage],
-    queryFn: ({ signal }) =>
-      api.queryReviews(
-        { q: normalizedQuery, page: cardPage, page_size: 24 },
-        { signal },
-      ),
-    enabled: tab === "reviews" && !!normalizedQuery,
-    placeholderData: keepPreviousData,
-    staleTime: searchQueryStaleTime,
-  });
-  const reviewResults = normalizedQuery ? reviewsQuery.data?.reviews || [] : [];
-  const activeQuery =
-    tab === "articles"
-      ? articlesQuery
-      : tab === "cards"
-        ? cardsQuery
-        : reviewsQuery;
-  const loading = activeQuery.isFetching;
-  const queryError = activeQuery.error
-    ? api.getErrorMessage(activeQuery.error)
-    : "";
-  const error = queryError;
-  const searched = !!normalizedQuery;
-  const retrySearch = () => {
-    setActionError("");
-    void activeQuery.refetch();
+  const saveTerms = (values: string[]) => {
+    setRecent(values);
+    if (!values.length) removeSessionStorage(positionKey);
+    if (values.length) writeSessionStorage(historyKey, JSON.stringify(values));
+    else removeSessionStorage(historyKey);
   };
-
-  const prefetchCardPage = useCallback(
-    (q: string, page: number) => {
-      const normalizedQuery = q.trim();
-      if (!normalizedQuery || page < 1) return;
-      void queryClient
-        .prefetchQuery({
-          queryKey: api.knowledgeQueryKeys.search(
-            "cards",
-            normalizedQuery,
-            page,
-          ),
-          queryFn: ({ signal }) =>
-            api.queryKnowledgeCards(
-              { q: normalizedQuery, page, page_size: 24, sort: "updated" },
-              { signal },
-            ),
-          staleTime: searchQueryStaleTime,
-        })
-        .catch(() => {
-          /* 预取失败不打扰当前结果 */
-        });
-    },
-    [queryClient],
-  );
-
+  const remember = (term: string) => saveTerms(addTerm(recent, term));
+  const change = (text: string, nextScope = scope, nextPage = 1, nextTag = "", replace = false) => {
+    setInput(text);
+    setKeyboard(false);
+    onChange(text.trim(), nextScope, nextPage, nextTag, replace);
+  };
+  useEffect(() => { setInput(q); }, [q]);
   useEffect(() => {
-    if (tab !== "cards" || !normalizedQuery || !cardsQuery.data?.has_more)
-      return;
-    prefetchCardPage(normalizedQuery, cardPage + 1);
-  }, [cardPage, cardsQuery.data, normalizedQuery, prefetchCardPage, tab]);
-
+    if (composing || input.trim() === q) return;
+    const timer = setTimeout(() => onChange(input.trim(), scope, 1, "", true), 280);
+    return () => clearTimeout(timer);
+  }, [composing, input, onChange, q, scope]);
   useEffect(() => {
-    setActiveTag("");
-    detailRequest.current += 1;
-    setOpeningId("");
-  }, [normalizedQuery, tab]);
-
-  const switchTab = (next: SearchTab) => {
-    setTab(next);
-    setActionError("");
-    if (next !== "articles") {
-      setCardPage(1);
-      onPageChange?.(1);
+    if (!initialQuery && window.matchMedia("(min-width: 768px)").matches) inputRef.current?.focus();
+  }, [initialQuery]);
+  const previousLocation = useRef(locationKey);
+  useEffect(() => {
+    // Only reset when switching results. A remount may already have restored a reading position.
+    if (previousLocation.current !== locationKey) {
+      previousLocation.current = locationKey;
+      setSelection("");
+      setKeyboard(false);
+      setError("");
+      setOpening("");
+      list.current?.scrollTo(0, 0);
     }
-    onScopeChange?.(next);
-    setSubmittedQuery(query.trim());
-    onQueryChange?.(query.trim());
+    return () => { request.current++; };
+  }, [locationKey]);
+
+  const articles = useQuery({
+    queryKey: api.knowledgeQueryKeys.search("articles", q),
+    queryFn: ({ signal }) => api.searchArticles(q, { signal }),
+    enabled: !!q && (scope === "all" || scope === "articles"),
+    staleTime,
+  });
+  const cards = useQuery({ ...cardPageOptions(q, page), enabled: !!q && (scope === "all" || scope === "cards") });
+  const reviews = useQuery({
+    queryKey: ["unifiedSearch", "reviews", q, page],
+    queryFn: ({ signal }) => api.queryReviews({ q, page, page_size: 24 }, { signal }),
+    enabled: !!q && (scope === "all" || scope === "reviews"),
+    staleTime,
+  });
+  useEffect(() => {
+    if (scope === "cards" && q && cards.data?.has_more)
+      void client.prefetchQuery(cardPageOptions(q, page + 1));
+  }, [client, cards.data, page, q, scope]);
+
+  const sources = { articles, cards, reviews };
+  const visible = (Object.keys(sources) as (keyof typeof sources)[]).filter(k => scope === "all" || scope === k);
+  const busy = !!q && visible.some(k => sources[k].isFetching);
+  const failures = visible.filter(k => sources[k].isError);
+  const tags = [...new Set(articles.data?.flatMap(a => a.tags))];
+  const hits = useMemo(() => searchHits(
+    scope === "all" || scope === "articles" ? (articles.data ?? []).filter(a => !tag || a.tags.includes(tag)) : [],
+    scope === "all" || scope === "cards" ? cards.data?.cards ?? [] : [],
+    scope === "all" || scope === "reviews" ? reviews.data?.reviews ?? [] : [], q,
+  ), [articles.data, cards.data, reviews.data, scope, q, tag]);
+  const index = Math.max(0, hits.findIndex(h => h.key === selection));
+  const selected = hits[index];
+  const counts = {
+    articles: articles.data?.length,
+    cards: cards.data?.total,
+    reviews: reviews.data?.total,
+    all: undefined,
   };
-
+  const hasMore = scope === "cards" ? cards.data?.has_more : scope === "reviews" && reviews.data?.has_more;
+  const paginated = scope === "cards" || scope === "reviews";
+  const rememberPosition = (key: string) => {
+    writeSessionStorage(positionKey, JSON.stringify({ locationKey, key, top: list.current?.scrollTop ?? 0 }));
+  };
   useEffect(() => {
-    const nextScope = initialScope || "articles";
-    if (nextScope === tab) return;
-    setTab(nextScope);
-    setActionError("");
-  }, [initialScope]);
+    if (busy || !hits.length) return;
+    const raw = readSessionStorage(positionKey);
+    if (!raw) return;
+    removeSessionStorage(positionKey);
+    try {
+      const saved = JSON.parse(raw);
+      if (saved?.locationKey !== locationKey || !hits.some(h => h.key === saved.key)) return;
+      setSelection(saved.key);
+      if (list.current) list.current.scrollTop = Number(saved.top) || 0;
+    } catch { /* An expired navigation snapshot is optional. */ }
+  }, [busy, hits, locationKey]);
 
-  // 从搜索跳转携带的关键词只在 URL 发生变化时应用，切换 Tab 不应重置输入框。
-  const initialQueryHandled = useRef<string | null>(null);
-  useEffect(() => {
-    const nextQuery = initialQuery?.trim() || "";
-    if (!nextQuery) {
-      if (initialQueryHandled.current !== null) {
-        initialQueryHandled.current = null;
-        setQuery("");
-        setSubmittedQuery("");
-        setCardPage(1);
-        setActiveTag("");
+  const loadArticle = (id: string) => client.fetchQuery({
+    queryKey: ["searchArticle", server, id],
+    queryFn: ({ signal }) => api.getArticle(id, { signal }),
+    staleTime: 5000,
+  });
+
+  const open = async (hit: SearchHit, trigger: HTMLElement) => {
+    remember(q);
+    setSelection(hit.key);
+    opener.current = trigger;
+    setError("");
+    const token = ++request.current;
+    setOpening("");
+    if (hit.kind === "cards") {
+      rememberPosition(hit.key);
+      onOpenKnowledgeCard(hit.item.id);
+    } else if (hit.kind === "reviews") setReview(hit.item);
+    else {
+      setOpening(hit.key);
+      try {
+        const article = await loadArticle(hit.item.id);
+        if (request.current === token) setDetail(article);
+      } catch (e) {
+        if (request.current === token) setError(api.getErrorMessage(e));
+      } finally {
+        if (request.current === token) setOpening("");
       }
-      return;
-    }
-    if (initialQueryHandled.current === nextQuery) return;
-    initialQueryHandled.current = nextQuery;
-    setQuery(nextQuery);
-    setSubmittedQuery(nextQuery);
-    const nextPage = initialPage || 1;
-    setCardPage(nextPage);
-  }, [initialNonce, initialPage, initialQuery, initialScope]);
-
-  useEffect(() => {
-    const nextPage = initialPage || 1;
-    if (tab === "articles" || !query.trim() || nextPage === cardPage) return;
-    setCardPage(nextPage);
-  }, [cardPage, initialPage, query, tab]);
-
-  const submit = (value: string) => {
-    if (timer.current) clearTimeout(timer.current);
-    setSubmittedQuery(value.trim());
-    setCardPage(1);
-    setActionError("");
-    onQueryChange?.(value.trim());
-  };
-  const handleInput = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const value = event.target.value;
-    setQuery(value);
-    if (timer.current) clearTimeout(timer.current);
-    if (!composing.current)
-      timer.current = setTimeout(() => submit(value), 300);
-  };
-  useEffect(
-    () => () => {
-      if (timer.current) clearTimeout(timer.current);
-      detailRequest.current += 1;
-    },
-    [],
-  );
-  useEffect(() => {
-    resultRef.current?.scrollTo({ top: 0 });
-  }, [normalizedQuery, tab, cardPage]);
-  const openDetail = async (id: string, trigger: HTMLButtonElement) => {
-    detailTriggerRef.current = trigger;
-    const request = ++detailRequest.current;
-    setOpeningId(id);
-    setActionError("");
-    try {
-      const article = await api.getArticle(id);
-      if (request === detailRequest.current) setDetail(article);
-    } catch (error) {
-      if (request === detailRequest.current)
-        setActionError(api.getErrorMessage(error));
-    } finally {
-      if (request === detailRequest.current) setOpeningId("");
     }
   };
-  const deleteDetail = async (article: Article) => {
-    const ok = await confirm({
-      title: "移入记录回收站",
-      message: `确定要把 ${article.date} 的记录移入回收站吗？正文和空间关系会保留，可随时恢复。`,
-      confirmText: "移入回收站",
-      danger: true,
-    });
-    if (!ok) return;
-    try {
-      await api.deleteArticle(article.id);
-      await queryClient.invalidateQueries({
-        queryKey: ["knowledgeSearch", "articles"],
-      });
-      setDetail(null);
-      offerArticleUndo({ id: article.id, date: article.date }, () =>
-        queryClient
-          .invalidateQueries({ queryKey: ["knowledgeSearch", "articles"] })
-          .then(() => undefined),
-      );
-    } catch (e) {
-      setActionError(api.getErrorMessage(e));
-    }
-  };
-
-  const editDate = (date: string) => {
-    setDetail(null);
+  const edit = (date: string, key: string) => {
+    remember(q);
+    rememberPosition(key);
+    void client.invalidateQueries({ queryKey: ["knowledgeSearch", "articles"], refetchType: "none" });
+    void client.invalidateQueries({ queryKey: ["searchArticle"], refetchType: "none" });
     onEditDate(date);
   };
+  const remove = async (article: api.Article) => {
+    if (!await confirm({
+      title: "移入记录回收站",
+      message: `确定要把 ${article.date} 的记录移入回收站吗？正文和空间关系会保留，可随时恢复。`,
+      confirmText: "移入回收站", danger: true,
+    })) return;
+    const refresh = async () => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ["knowledgeSearch", "articles"] }),
+        client.invalidateQueries({ queryKey: ["searchStart"] }),
+      ]);
+    };
+    try {
+      await api.deleteArticle(article.id);
+      setDetail(null);
+      await refresh();
+      offerArticleUndo(article, refresh);
+    } catch (e) { setError(api.getErrorMessage(e)); }
+  };
 
-  const availableTags = Array.from(
-    new Set(results.flatMap((item) => item.tags)),
-  );
-  const visibleResults = activeTag
-    ? results.filter((item) => item.tags.includes(activeTag))
-    : results;
+  const step = (delta: number) => {
+    if (!hits.length) return;
+    const next = Math.max(0, Math.min(hits.length - 1, index + delta));
+    setSelection(hits[next].key);
+    setKeyboard(true);
+    list.current?.querySelectorAll<HTMLElement>(".find-row")[next]?.scrollIntoView({ block: "nearest" });
+  };
 
-  const currentCount =
-    tab === "articles"
-      ? visibleResults.length
-      : tab === "cards"
-        ? cardTotal
-        : reviewsQuery.data?.total || 0;
-  const currentItems =
-    tab === "articles"
-      ? visibleResults
-      : tab === "cards"
-        ? cardResults
-        : reviewResults;
-  const scopeLabels = { articles: "记录", cards: "知识", reviews: "复盘" };
-  const pageHasMore =
-    tab === "cards" ? cardHasMore : reviewsQuery.data?.has_more;
   return (
-    <div className="ft-page ft-search">
-      <WorkspaceHeader icon={Search} title="搜索" description="" />
-      <section className="ft-search-shell" aria-label="全文搜索">
-        <form noValidate
-          className="ft-search-input"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (!composing.current) submit(query);
-          }}
-        >
-          <Search size={21} />
-          <Input
-            ref={inputRef}
-            type="search"
-            value={query}
-            onChange={handleInput}
-            onCompositionStart={() => {
-              composing.current = true;
-              if (timer.current) clearTimeout(timer.current);
-            }}
-            onCompositionEnd={(event) => {
-              composing.current = false;
-              const value = event.currentTarget.value;
-              timer.current = setTimeout(() => submit(value), 300);
-            }}
-            onKeyDown={(event) => {
-              if (
-                event.key === "Enter" &&
-                (event.nativeEvent.isComposing || event.keyCode === 229)
-              )
-                event.preventDefault();
-            }}
-            aria-label="搜索记录、知识或复盘"
-            placeholder="搜索标题、正文或关键词"
-            autoComplete="off"
-          />
-          {loading ? (
-            <LoaderCircle size={17} className="animate-spin" />
-          ) : (
-            query && (
-              <button
-                type="button"
-                className="shell-icon"
-                onClick={() => {
-                  setQuery("");
-                  submit("");
-                  inputRef.current?.focus();
-                }}
-                aria-label="清除搜索"
-              >
-                <X size={17} />
-              </button>
-            )
-          )}
-          <button type="submit" className="ui-button-primary">
-            搜索
-          </button>
-        </form>
-        <div className="ft-search-toolbar">
-          <Tabs
-            value={tab}
-            onValueChange={(value) => switchTab(value as SearchTab)}
-            className="ft-tabs"
-          >
-            <TabsList aria-label="搜索范围">
-              <TabsTrigger value="articles">
-                <FileText size={14} />
-                记录
-              </TabsTrigger>
-              <TabsTrigger value="cards">
-                <BookMarked size={14} />
-                知识
-              </TabsTrigger>
-              <TabsTrigger value="reviews">
-                <BookOpenText size={14} />
-                复盘
-              </TabsTrigger>
-            </TabsList>
-          </Tabs>
-          <span className="ft-caption" role="status">
-            {searched ? (loading ? "检索中…" : `${currentCount} 项结果`) : ""}
-          </span>
-        </div>
-        {tab === "articles" && searched && availableTags.length > 0 && (
-          <div className="ft-search-tags">
-            <button
-              type="button"
-              aria-pressed={!activeTag}
-              onClick={() => setActiveTag("")}
-            >
-              全部标签
-            </button>
-            {availableTags.slice(0, 8).map((tag) => (
-              <button
-                key={tag}
-                type="button"
-                aria-pressed={activeTag === tag}
-                onClick={() => setActiveTag(activeTag === tag ? "" : tag)}
-              >
-                #{tag}
-              </button>
-            ))}
-          </div>
-        )}
-        {actionError && (
-          <div
-            className="ui-alert-bad mt-3 flex items-center justify-between gap-3"
-            role="alert"
-          >
-            <span>{actionError}</span>
-            <button
-              type="button"
-              className="shell-icon"
-              onClick={() => setActionError("")}
-              aria-label="关闭操作错误"
-            >
-              <X size={16} />
-            </button>
-          </div>
-        )}
-        <div ref={resultRef} className="ft-search-results" aria-busy={loading}>
-          <div className="ft-search-target">
-          {!searched ? null : error ? (
-            <div className="ft-search-empty" role="alert">
-              <AlertTriangle size={30} />
-              <h2>暂时无法完成搜索</h2>
-              <p>{error}</p>
-              <button
-                className="ui-button-secondary"
-                onClick={retrySearch}
-                disabled={loading}
-              >
-                重试
-              </button>
-            </div>
-          ) : loading && currentItems.length === 0 ? (
-            <div className="ft-search-skeleton" role="status">
-              {[0, 1, 2].map((i) => (
-                <div key={i}>
-                  <div className="ui-skeleton h-4 w-2/5" />
-                  <div className="ui-skeleton mt-4 h-3 w-4/5" />
-                </div>
-              ))}
-            </div>
-          ) : !currentItems.length ? (
-            <div className="ft-search-empty">
-              <SearchX size={32} />
-              <h2>没有匹配的{scopeLabels[tab]}</h2>
-              <p>换个关键词，或切换搜索范围。</p>
-            </div>
-          ) : (
-            <div className="ft-result-list" data-stale={loading}>
-              {tab === "articles" &&
-                visibleResults.map((article) => (
-                  <article className="ft-result" key={article.id}>
-                    <FileText size={19} className="ft-result-icon" />
-                    <button
-                      className="ft-result-main"
-                      onClick={(event) =>
-                        void openDetail(article.id, event.currentTarget)
-                      }
-                      disabled={!!openingId}
-                      aria-label={`打开 ${article.date} 的记录`}
-                    >
-                      <span className="ft-result-meta">
-                        <time>{article.date}</time>
-                        {article.spaces?.slice(0, 1).map((space) => (
-                          <span key={space}>{space}</span>
-                        ))}
-                      </span>
-                      <h2>
-                        <HighlightText
-                          text={article.title || "无标题"}
-                          query={normalizedQuery}
-                        />
-                      </h2>
-                      <p>
-                        <HighlightText
-                          text={knowledgeExcerpt(article.preview, 240)}
-                          query={normalizedQuery}
-                        />
-                      </p>
-                      <span className="ft-result-tags">
-                        {article.tags.slice(0, 3).map((tag) => (
-                          <span key={tag}>#{tag}</span>
-                        ))}
-                      </span>
-                    </button>
-                    <button
-                      className="shell-icon"
-                      onClick={() => editDate(article.date)}
-                      aria-label={`编辑 ${article.date} 的记录`}
-                      title="编辑记录"
-                    >
-                      <ArrowUpRight size={17} />
-                    </button>
-                  </article>
-                ))}
-              {tab === "cards" &&
-                cardResults.map((card) => (
-                  <article className="ft-result" key={card.id}>
-                    <BookMarked size={19} className="ft-result-icon" />
-                    <Link
-                      to="/knowledge/$cardId"
-                      params={{ cardId: card.id }}
-                      data-card-id={card.id}
-                      search={{ view: "detail", returnTo: `${window.location.pathname}${window.location.search}` }}
-                      onClick={(event) => {
-                        if (
-                          event.ctrlKey ||
-                          event.metaKey ||
-                          event.shiftKey ||
-                          event.altKey
-                        )
-                          return;
-                        event.preventDefault();
-                        onOpenKnowledgeCard(card.id);
-                      }}
-                      className="ft-result-main"
-                    >
-                      <span className="ft-result-meta">
-                        <span>{cardTypeLabels[card.card_type]}</span>
-                        <span>{cardStatusLabels[card.status]}</span>
-                      </span>
-                      <h2>
-                        <HighlightText
-                          text={card.title || "无标题"}
-                          query={normalizedQuery}
-                        />
-                      </h2>
-                      <p>
-                        <HighlightText
-                          text={knowledgeExcerpt(card.content, 240)}
-                          query={normalizedQuery}
-                        />
-                      </p>
-                      <span className="ft-result-tags">
-                        {card.tags.slice(0, 3).map((tag) => (
-                          <span key={tag}>#{tag}</span>
-                        ))}
-                      </span>
-                    </Link>
-                    <ArrowUpRight size={17} />
-                  </article>
-                ))}
-              {tab === "reviews" &&
-                reviewResults.map((review) => (
-                  <article className="ft-result" key={review.id}>
-                    <BookOpenText size={19} className="ft-result-icon" />
-                    <button
-                      className="ft-result-main"
-                      onClick={(event) => {
-                        detailTriggerRef.current = event.currentTarget;
-                        setReviewDetail(review);
-                      }}
-                    >
-                      <span className="ft-result-meta">
-                        <span>
-                          {review.kind === "weekly" ? "周复盘" : "月复盘"}
-                        </span>
-                        <span>
-                          {review.period_start} — {review.period_end}
-                        </span>
-                        <span>v{review.version}</span>
-                      </span>
-                      <h2>
-                        <HighlightText
-                          text={review.title}
-                          query={normalizedQuery}
-                        />
-                      </h2>
-                      <p>
-                        <HighlightText
-                          text={knowledgeExcerpt(review.content, 240)}
-                          query={normalizedQuery}
-                        />
-                      </p>
-                    </button>
-                    <ArrowUpRight size={17} />
-                  </article>
-                ))}
-            </div>
-          )}
-          </div>
-        </div>
-        {searched && tab !== "articles" && (cardPage > 1 || pageHasMore) && (
-          <footer className="ft-search-pagination">
-            <button
-              className="ui-button-secondary"
-              disabled={
-                loading || cardPage <= 1 || (tab === "cards" && cardPageLagging)
+    <div className="ft-page find-page">
+      <header className="find-top">
+        <h1>搜索</h1>
+        <form noValidate role="search" className="find-form" onSubmit={e => {
+          e.preventDefault();
+          if (composing) return;
+          remember(input);
+          change(input);
+        }}>
+          <Search size={20} />
+          <Input type="search" autoComplete="off" ref={inputRef} value={input}
+            aria-label="搜索记录、知识或复盘" placeholder={scope === "all" ? "搜索记录、知识和复盘" : "搜索" + scopes[scope].label}
+            onChange={e => { setInput(e.target.value); setKeyboard(false); }}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={e => { setInput(e.currentTarget.value); setComposing(false); }}
+            onKeyDown={e => {
+              if (composing || e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (e.key === "Escape") { e.preventDefault(); change(""); }
+              if (!selected || input.trim() !== q) return;
+              if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                e.preventDefault();
+                step(e.key === "ArrowDown" ? (keyboard || wide ? 1 : 0) : -1);
+              } else if (e.key === "Enter" && keyboard) {
+                e.preventDefault();
+                void open(selected, e.currentTarget);
               }
-              onClick={() => {
-                setCardPage(cardPage - 1);
-                onPageChange?.(cardPage - 1);
-              }}
-            >
-              <ChevronLeft size={15} />
-              上一页
-            </button>
-            <span>第 {cardPage} 页</span>
-            <button
-              className="ui-button-secondary"
-              disabled={loading || !pageHasMore}
-              onClick={() => {
-                setCardPage(cardPage + 1);
-                onPageChange?.(cardPage + 1);
-              }}
-            >
-              下一页
-              <ChevronRight size={15} />
-            </button>
-          </footer>
-        )}
-      </section>
-      {detail && (
-        <ArticleDetail
-          article={detail}
-          onClose={() => setDetail(null)}
-          onEdit={editDate}
-          onDelete={deleteDetail}
-          returnFocusRef={detailTriggerRef}
-        />
+            }} />
+          {busy && <LoaderCircle size={16} className="animate-spin" />}
+          {!!input && <IconButton variant="ghost" label="清除搜索" onClick={() => { change(""); inputRef.current?.focus(); }}><X size={16} /></IconButton>}
+          <Button type="submit" variant="primary">搜索</Button>
+        </form>
+        <span className="find-tips"><ArrowUp /><ArrowDown /> 选择 <CornerDownLeft /> 打开</span>
+      </header>
+      <Tabs value={scope} onValueChange={v => change(input, v as SearchScope)}>
+        <TabsList className="find-tabs" aria-label="搜索范围">
+          {scopeKeys.map(k => {
+            const { Icon, label } = scopes[k];
+            return <TabsTrigger key={k} value={k}>
+              <Icon size={16} />{label}
+              {q && counts[k] !== undefined && <small>{counts[k]}{k === "articles" && counts[k] === 50 ? "+" : ""}</small>}
+            </TabsTrigger>;
+          })}
+        </TabsList>
+      </Tabs>
+      {q && scope === "articles" && (!!tags.length || tag) && (
+        <div className="find-tags">
+          <button aria-pressed={!tag} onClick={() => change(q)}>全部标签</button>
+          {[...new Set([...(tag ? [tag] : []), ...tags])].map(t =>
+            <button key={t} aria-pressed={tag === t} onClick={() => change(q, scope, 1, t === tag ? "" : t)}>#{t}</button>)}
+        </div>
       )}
-      {reviewDetail && (
-        <ReviewViewerModal
-          review={reviewDetail}
-          title={reviewDetail.title}
-          content={reviewDetail.content}
-          saving={false}
-          readOnly
-          onTitleChange={() => {}}
-          onContentChange={() => {}}
-          onSave={() => false}
-          onConfirm={() => false}
-          onDelete={() => false}
-          onClose={() => setReviewDetail(null)}
-          onRestoreFocus={() => detailTriggerRef.current?.focus()}
-        />
-      )}
+      {error && <div className="ui-alert-bad" role="alert">{error}<IconButton label="关闭操作错误" variant="ghost" onClick={() => setError("")}><X /></IconButton></div>}
+      {q && failures.map(k => <InlineError key={k} message={`${scopes[k].label}搜索失败，${api.getErrorMessage(sources[k].error)}`} onRetry={() => void sources[k].refetch()} />)}
+      {!q ? <SearchStart recent={recent} remove={saveTerms} run={term => { remember(term); change(term); }}
+        openArticle={(article, target) => void open({ key: "a-" + article.id, date: article.date, item: article, title: article.title, kind: "articles" }, target)} />
+      : <div className="find-workspace">
+        <div className="find-list" ref={list} aria-busy={busy}>
+          {busy && !hits.length ? <LoadingState label="正在查找…" rows={4} /> :
+            !hits.length && !failures.length ? <div className="find-empty">
+              <SearchX size={30} /><h2>没有找到匹配的内容</h2>
+              {tag ? <Button onClick={() => change(q)}>清除标签筛选</Button> :
+                scope !== "all" ? <Button onClick={() => change(q, "all")}>搜索全部范围</Button> : <p>试试更短的关键词，或检查拼写。</p>}
+            </div> : null}
+          {hits.length > 0 && <div className="find-caption" role="status">
+            {scope === "all" ? "综合结果" : scopes[scope].label} · {hits.length} 项
+            <span>{scope === "all" ? "标题匹配优先" : ""}</span>
+          </div>}
+          {hits.map(hit => {
+            const { Icon, label } = scopes[hit.kind];
+            const blurb = hit.kind === "cards" ? knowledgePreview(hit.item, q)
+              : excerptNear(hit.kind === "articles" ? hit.item.preview : hit.item.content, q);
+            const extra = hit.kind === "articles" ? hit.item.spaces?.[0] : hit.kind === "cards"
+              ? [cardTypeLabels[hit.item.card_type], cardStatusLabels[hit.item.status]].join(" · ")
+              : `${hit.item.kind === "weekly" ? "周复盘" : "月复盘"} · v${hit.item.version}`;
+            const body = <>
+              <span className="find-meta"><span><Icon size={14} />{label}</span>{extra}<time>{knowledgeDate(hit.date)}</time></span>
+              <strong><HighlightText text={hit.title || "无标题"} query={q} /></strong>
+              <span className="find-summary"><HighlightText text={blurb} query={q} /></span>
+              {hit.kind !== "reviews" && !!hit.item.tags.length && <span className="find-row-tags">
+                {hit.item.tags.slice(0, 3).map(t => <span key={t}>#{t}</span>)}
+              </span>}
+            </>;
+            const activate = (target: HTMLElement) => {
+              if (wide) { setSelection(hit.key); setKeyboard(false); }
+              else void open(hit, target);
+            };
+            return <article className="find-row" key={hit.key} data-kind={hit.kind}
+              data-selected={(wide || keyboard) && selected.key === hit.key}>
+              {hit.kind === "cards" ? <Link className="find-main" to="/knowledge/$cardId" params={{ cardId: hit.item.id }}
+                search={{ view: "detail", returnTo: window.location.pathname + window.location.search }}
+                onClick={e => { if (!(e.ctrlKey || e.metaKey || e.shiftKey || e.altKey)) { e.preventDefault(); activate(e.currentTarget); } }}>
+                {body}</Link> : <button type="button" className="find-main" onClick={e => activate(e.currentTarget)}>{body}</button>}
+              <div className="find-actions">
+                {hit.kind === "articles" && <IconButton variant="ghost" label={`编辑 ${hit.date} 的记录`} onClick={() => edit(hit.date, hit.key)}><PenLine size={15} /></IconButton>}
+                {wide && <IconButton variant="ghost" label={`打开原文 ${hit.title}`} onClick={e => void open(hit, e.currentTarget)}><ArrowUpRight size={17} /></IconButton>}
+                {opening === hit.key && <LoaderCircle className="animate-spin" size={16} />}
+              </div>
+            </article>;
+          })}
+          {visible.includes("articles") && counts.articles === 50 && <p className="find-note">记录仅显示最近匹配的 50 条</p>}
+          {scope === "all" && <div className="find-more">
+            {cards.data?.has_more && <Button onClick={() => change(q, "cards")}>查看全部知识（{cards.data.total}）</Button>}
+            {reviews.data?.has_more && <Button onClick={() => change(q, "reviews")}>查看全部复盘（{reviews.data.total}）</Button>}
+          </div>}
+          {paginated && (page > 1 || hasMore) && <footer className="find-pager">
+            <Button disabled={busy || page < 2} onClick={() => change(q, scope, page - 1)}><ChevronLeft size={15} />上一页</Button>
+            <span>第 {page} 页</span>
+            <Button disabled={busy || !hasMore} onClick={() => change(q, scope, page + 1)}>下一页<ChevronRight size={15} /></Button>
+          </footer>}
+        </div>
+        {wide && selected && <Preview key={selected.key} hit={selected} query={q} onOpen={el => void open(selected, el)}
+          onSearch={term => change(term, "all")} />}
+      </div>}
+      {detail && <ArticleDetail article={detail} onClose={() => setDetail(null)} onEdit={date => edit(date, "a-" + detail.id)}
+        onWikiLink={term => { setDetail(null); change(term, "all"); }} onDelete={remove} returnFocusRef={opener} searchQuery={q} />}
+      {review && <ReviewViewerModal review={review} title={review.title} content={review.content} saving={false} readOnly
+        onTitleChange={() => {}} onContentChange={() => {}} onSave={() => false} onConfirm={() => false} onDelete={() => false}
+        onClose={() => setReview(null)} onRestoreFocus={() => opener.current?.focus()} />}
       {dialog}
     </div>
   );
+}
+
+function Preview({ hit, query, onOpen, onSearch }: {
+  hit: SearchHit; query: string; onOpen: (element: HTMLElement) => void; onSearch: (term: string) => void;
+}) {
+  const article = useQuery({
+    queryKey: ["searchArticle", api.getServerUrl(), hit.item.id],
+    queryFn: ({ signal }) => api.getArticle(hit.item.id, { signal }),
+    enabled: hit.kind === "articles", staleTime: 5000,
+  });
+  const body = hit.kind === "articles" ? article.data?.content : hit.item.content;
+  const { Icon, label } = scopes[hit.kind];
+  return <aside className="find-preview" aria-label="原文预览">
+    <header>
+      <span><Icon size={16} />{label}预览</span>
+      <Button size="small" onClick={e => onOpen(e.currentTarget)}>打开原文 <ArrowUpRight size={16} /></Button>
+    </header>
+    {body !== undefined ? <div className="find-reading">
+      <h2>{hit.title || "无标题"}</h2>
+      <div className="find-byline">
+        {hit.kind === "reviews" ? `${hit.item.period_start} 至 ${hit.item.period_end}` : knowledgeDate(hit.date)}
+        {hit.kind === "articles" && <span>{hit.item.word_count} 字 {hit.item.mood}</span>}
+        {hit.kind !== "reviews" && hit.item.tags.map(t => <span key={t}>#{t}</span>)}
+      </div>
+      <SearchText content={body} query={query} onSearch={onSearch} />
+    </div> : article.isError ? <InlineError message={api.getErrorMessage(article.error)} onRetry={() => void article.refetch()} />
+      : <LoadingState label="正在读取原文…" rows={4} />}
+  </aside>;
+}
+
+function SearchStart({ recent, remove, run, openArticle }: {
+  recent: string[]; remove: (values: string[]) => void; run: (term: string) => void;
+  openArticle: (article: api.ArticleSummary, target: HTMLElement) => void;
+}) {
+  const latest = useQuery({ queryKey: ["searchStart", api.getServerUrl()], queryFn: () => api.listArticles(1, 5) });
+  return <div className="find-start">
+    {!!recent.length && <section>
+      <header><h2><History size={17} />最近搜索</h2><button onClick={() => remove([])}>清空</button></header>
+      <div className="find-recent">{recent.map(term => <div key={term}>
+        <button onClick={() => run(term)}>{term}</button>
+        <button aria-label={"移除搜索 " + term} onClick={() => remove(recent.filter(t => t !== term))}><X size={14} /></button>
+      </div>)}</div>
+    </section>}
+    <section>
+      <header><h2><Clock3 size={17} />最近记录</h2><Link to="/history" search={{}}>查看全部 <ChevronRight size={14} /></Link></header>
+      {latest.isError ? <InlineError message={api.getErrorMessage(latest.error)} onRetry={() => void latest.refetch()} /> :
+        latest.isPending ? <LoadingState label="正在读取记录…" rows={3} /> :
+        latest.data.items.length ? latest.data.items.map(a =>
+          <button key={a.id} className="find-latest" onClick={e => openArticle(a, e.currentTarget)}>
+            <FileText size={16} /><span>{a.title || "无标题"}</span><time>{a.date}</time>
+          </button>) : <p>输入关键词，查找记录、知识或复盘。</p>}
+    </section>
+  </div>;
 }

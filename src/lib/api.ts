@@ -280,8 +280,8 @@ export function restoreArticle(id: string) {
   return httpRequest<void>(`/articles/${id}/restore`, { method: "POST", body: "{}" });
 }
 
-export function getArticle(id: string) {
-  return httpRequest<Article>(`/articles/${id}`).then(mapArticle);
+export function getArticle(id: string, options?: ReadRequestOptions) {
+  return httpRequest<Article>(`/articles/${id}`, options).then(mapArticle);
 }
 
 export function getTodayArticle(date: string) {

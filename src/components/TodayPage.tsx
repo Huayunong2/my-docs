@@ -1,6 +1,7 @@
+import MarkdownTools from "./MarkdownTools";
 import { Input, ReadingSurface, Textarea } from "./ui/reading-surface";
 import { Button } from "./ui/button";
-import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
+import MarkdownOutline from "./MarkdownOutline";
 import ReadingActions from "./workspace/ReadingActions";
 import { useWideLayout } from "../lib/useWideLayout";
 import ResponsiveSplit, { preloadSplit } from "./workspace/ResponsiveSplit";
@@ -12,19 +13,17 @@ import TodayAIPanel from "./TodayAIPanel";
 import {
   AlertTriangle,
   BookMarked,
-  Calendar,
-  CheckCircle2,
+  CloudCheck,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
   ClipboardList,
   Eye,
-  ListTree,
   LoaderCircle,
   Maximize2,
   Minimize2,
-  MoreVertical,
+  MoreHorizontal,
   PenLine,
   Save,
   Smile,
@@ -51,22 +50,8 @@ import DatePickerPopover from "./ui/date-picker";
 import CodeMirror from "@uiw/react-codemirror";
 import { EditorView } from "@codemirror/view";
 import { markdown } from "@codemirror/lang-markdown";
+import { moods } from "../lib/moods";
 import "./TodayPage.css";
-
-const moods = [
-  { emoji: "😊", label: "开心" },
-  { emoji: "😐", label: "平静" },
-  { emoji: "😢", label: "难过" },
-  { emoji: "😤", label: "生气" },
-  { emoji: "🤩", label: "兴奋" },
-  { emoji: "😴", label: "疲惫" },
-  { emoji: "😌", label: "放松" },
-  { emoji: "🤔", label: "思考" },
-  { emoji: "😰", label: "焦虑" },
-  { emoji: "🔥", label: "高效" },
-  { emoji: "🌱", label: "成长" },
-  { emoji: "💡", label: "顿悟" },
-];
 
 const DAILY_TEMPLATE = `## {date}
 
@@ -285,7 +270,7 @@ export default function TodayPage({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
-  const [showMobileMore, setShowMobileMore] = useState(false);
+  const editorRef = useRef<EditorView | null>(null);
   const isMobile = useMobileLayout();
   const wide=useWideLayout();
   const [metaExpanded, setMetaExpanded] = useState(false);
@@ -302,6 +287,7 @@ export default function TodayPage({
   );
   const [aiMode, setAiMode] = useState<"summary" | "knowledge" | null>(null);
   useEffect(() => setAiMode(null), [selectedDate]);
+  const moreTriggerRef = useRef<HTMLButtonElement>(null);
   const aiTriggerRef = useRef<HTMLButtonElement | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const localDraftTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -759,19 +745,6 @@ export default function TodayPage({
     };
   }, [content, dirty, doSave, mood, spaces, tags, title]);
 
-  // Close mobile more menu on outside click
-  useEffect(() => {
-    if (!showMobileMore) return;
-    const handler = (e: MouseEvent) => {
-      const target = e.target as HTMLElement;
-      if (!target.closest("[data-mobile-more]")) {
-        setShowMobileMore(false);
-      }
-    };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, [showMobileMore]);
-
   // 专注模式下按 Esc 退出
   useEffect(() => {
     if (!zen) return;
@@ -797,26 +770,31 @@ export default function TodayPage({
     resize();
     window.addEventListener("resize", resize);
     return () => window.removeEventListener("resize", resize);
-  }, [title, zen, mobilePane, isMobile]);
+  }, [title, zen, mobilePane, isMobile, wide]);
 
   const wordCount = content ? content.replace(/\s/g, "").length : 0;
   const dateContext = relativeDateLabel(date);
 
-  const editorPane = <div
-          className={`${zen || mobilePane === "edit" ? "flex" : "hidden"} today-editor-pane min-h-0 min-w-0 flex-col md:flex`}
-        >
-          <div className="today-pane-heading ui-section-kicker mb-2 flex items-center justify-between gap-3">
-            <span className="inline-flex items-center gap-2">
-              <PenLine size={15} aria-hidden="true" /> 编辑正文
-            </span>
-            <span className="font-mono normal-case tracking-normal">
-              {wordCount} 字
-            </span>
-          </div>
+  const status = loading ? "正在读取" : saveStatus === "error" ? "保存失败" :
+    saveStatus === "saving" ? "保存中" : dirty ? "未保存" : loadError ? "读取失败" : article ? "已同步" : "尚无记录";
+  const weekday = new Date(date + "T12:00:00").toLocaleDateString("zh-CN", { weekday: "long" });
+
+  const titleInput = (
+    <Textarea ref={titleFieldRef} rows={1} value={title} onChange={handleTitleChange}
+      placeholder="为这一天写个标题…" aria-label="今日记录标题" disabled={loading}
+      className="today-title-input w-full resize-none overflow-hidden border-0 bg-transparent"/>
+  );
+
+  const editorPane = (
+    <div className={`${zen || mobilePane === "edit" ? "flex" : "hidden"} today-editor-pane min-h-0 min-w-0 flex-col md:flex`}>
+      <div className="journal-toolbar">
+        <span className="journal-label"><PenLine size={15}/> 编辑</span>
+        <MarkdownTools editorRef={editorRef} disabled={loading} />
+      </div>
           <div className="today-writing-surface ui-editor-surface ui-code-editor h-[56dvh] min-h-0 w-full overflow-hidden md:h-auto md:flex-1">
             <CodeMirror
               value={content}
-              onCreateEditor={view => { if (isMobile) view.dispatch({ selection: { anchor: view.state.doc.length } }); }}
+              onCreateEditor={view => { editorRef.current = view; if (isMobile) view.dispatch({ selection: { anchor: view.state.doc.length } }); }}
               onChange={handleContentChange}
               extensions={[markdown(), EditorView.lineWrapping]}
               placeholder={`记录 ${date} 的进展、想法与收获…`}
@@ -831,7 +809,8 @@ export default function TodayPage({
               }}
             />
           </div>
-        </div>;
+        </div>
+  );
   const previewPane = <div
           className={`${mobilePane === "preview" ? "flex" : "hidden"} today-preview-pane min-h-0 min-w-0 flex-col md:flex`}
           style={zen ? { display: "none" } : undefined}
@@ -840,7 +819,6 @@ export default function TodayPage({
             key={date}
             content={loading || !content.trim() ? "" : deferredContent}
             isMobile={isMobile}
-            title={title}
             onWikiLink={onWikiLink}
             onRepairContent={handleContentChange}
           >
@@ -852,11 +830,21 @@ export default function TodayPage({
               </div>
             ) : (
               <div className="today-reading-empty">
+                <PenLine size={26} aria-hidden="true"/>
                 <h2>{article || title.trim() ? "正文暂时为空" : "这一天还没有记录"}</h2>
                 {wide ? <p>在左侧编辑正文，修改会同步显示在这里。</p> : (
                   <Button variant="primary" onClick={() => setMobilePane("edit")}>
                     {article || title.trim() ? "补充正文" : "开始记录"}
                   </Button>
+                )}
+                {!article && !title.trim() && (
+                  <div className="flex flex-wrap justify-center gap-2">
+                    {TEMPLATES.filter(t => ["学习记录", "工作日志", "问题复盘"].includes(t.name)).map(t =>
+                      <Button key={t.name} variant="secondary" onClick={() => void applyTemplate(t)}>
+                        {t.name}
+                      </Button>
+                    )}
+                  </div>
                 )}
               </div>
             )}
@@ -883,16 +871,21 @@ export default function TodayPage({
           </button>
         </div>
       )}
-      {/* Header */}
-      <div
-        className="px-3 pb-2 pt-3 md:px-8 md:pt-4"
-        style={zen ? { display: "none" } : undefined}
-      >
-        {isMobile ? <header className="today-reading-header">
-          <div className="today-reading-topline">
-            <h1>今日记录</h1>
-            <div className="today-reading-tools">
-              <button className="ui-button-secondary" disabled={loading} onClick={() => { if (mobilePane === "preview") setMobilePane("edit"); else { setMobilePane("preview"); if (initialEditing) onRead?.(); } }}><PenLine size={16}/>{mobilePane === "preview" ? "补记" : "返回阅读"}</button>
+      <div className="journal-header" hidden={zen}>
+        <header className="journal-nav">
+          <div className="journal-date">
+            <button aria-label="前一天" onClick={() => requestDateChange(shiftDate(date,-1))}><ChevronLeft size={17}/></button>
+            <DatePickerPopover value={date} onChange={requestDateChange}/>
+            <button aria-label="后一天" onClick={() => requestDateChange(shiftDate(date,1))}><ChevronRight size={17}/></button>
+          </div>
+          {!isMobile && <span className="journal-weekday">{weekday}</span>}
+          {date !== todayDate() && <button className="journal-tool" onClick={() => requestDateChange(todayDate())}>今天</button>}
+          <div className="journal-tools">
+            {isMobile ? <>
+              <button className="ui-button-primary" disabled={loading} onClick={() => {
+                if (mobilePane === "preview") setMobilePane("edit");
+                else { setMobilePane("preview"); if (initialEditing) onRead?.(); }
+              }}>{mobilePane === "preview" ? <><PenLine size={15}/>补记</> : <><Eye size={15}/>阅读</>}</button>
               <ReadingActions label="今日记录操作" actions={[
                 ...(returnTo && onReturn ? [{id:"return",label:`返回${returnLabel}`,icon:<ChevronLeft size={16}/>,onSelect:()=>void requestReturn()}] : []),
                 {id:"save",label:"立即保存",icon:<Save size={16}/>,disabled:loading || saveStatus === "saving",onSelect:handleManualSave},
@@ -904,147 +897,20 @@ export default function TodayPage({
                 ...(article ? [{id:"trash",label:"移入回收站",variant:"danger" as const,icon:<Trash2 size={16}/>,onSelect:()=>void handleDelete()}] : []),
               ]}/>
 
-            </div>
-          </div>
-          <div className="today-reading-date">
-            <button className="ui-icon-button" aria-label="前一天" onClick={() => requestDateChange(shiftDate(date,-1))}><ChevronLeft size={18}/></button>
-            <DatePickerPopover value={date} onChange={requestDateChange}/>
-            <button className="ui-icon-button" aria-label="后一天" onClick={() => requestDateChange(shiftDate(date,1))}><ChevronRight size={18}/></button>
-          </div>
-          <div className="today-reading-status" role="status"><span>{dateContext !== date && `${dateContext} · `}{wordCount} 字</span><span>{loading ? "正在读取" : loadError ? "服务器读取失败" : saveStatus === "error" ? "保存失败，请重试" : saveStatus === "saving" ? "正在保存" : dirty ? "本机修改尚未保存" : article ? "已同步" : "尚无记录"}</span></div>
-        </header> : (
-        <div className="today-header-panel px-2 py-2 sm:px-3">
-          <div className="flex flex-col gap-2 xl:flex-row xl:items-center xl:justify-between">
-            <div className="flex min-w-0 items-center justify-between gap-2">
-              <div className="flex min-w-0 items-center gap-2">
-                <span className="ui-status-accent hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg sm:flex">
-                  <Calendar size={16} strokeWidth={2.2} />
-                </span>
-                <div className="min-w-0">
-                  <h1 className="text-base font-bold leading-tight tracking-tight text-[var(--ui-text)]">
-                    今日记录
-                  </h1>
-                  {dateContext !== date && <p className="mt-0.5 text-xs text-[var(--ui-text-subtle)]">{dateContext}</p>}
-                </div>
-              </div>
-
-              <div className="flex items-center gap-1.5 md:hidden">
-                <span className="text-[11px] text-[var(--ui-text-subtle)]">
-                  {wordCount} 字
-                </span>
-                <span
-                  className={[
-                    "text-[11px] font-medium",
-                    saveStatus === "error"
-                      ? "text-[var(--ui-danger-text)]"
-                      : saveStatus === "saving"
-                        ? "text-[var(--ui-accent-text)]"
-                        : dirty
-                          ? "text-[var(--ui-warning-text)]"
-                          : "text-[var(--ui-success-text)]",
-                  ].join(" ")}
-                >
-                  {saveStatus === "error"
-                    ? "保存失败"
-                    : saveStatus === "saving"
-                      ? "保存中"
-                      : dirty
-                        ? "未保存"
-                        : "已同步"}
-                </span>
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-end">
-              <div className="ui-toolbar relative flex w-full items-center gap-1.5 sm:w-auto">
-                <button
-                  type="button"
-                  onClick={() => requestDateChange(shiftDate(date, -1))}
-                  className="ui-icon-button h-9 w-9"
-                  aria-label="前一天"
-                  title="前一天"
-                >
-                  <ChevronLeft size={16} />
-                </button>
-                <DatePickerPopover
-                  value={date}
-                  onChange={requestDateChange}
-                  className="flex-1 sm:w-[168px] sm:flex-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => requestDateChange(shiftDate(date, 1))}
-                  className="ui-icon-button h-9 w-9"
-                  aria-label="后一天"
-                  title="后一天"
-                >
-                  <ChevronRight size={16} />
-                </button>
-                {date !== todayDate() && (
-                  <button
-                    type="button"
-                    onClick={() => requestDateChange(todayDate())}
-                    className="ui-button-secondary h-8 shrink-0 px-2.5 text-xs font-semibold text-[var(--ui-accent-text)]"
-                  >
-                    今天
-                  </button>
-                )}
-              </div>
-
-              <div className="hidden flex-wrap items-center gap-1.5 md:flex">
-                {saveStatus === "saving" && (
-                  <span className="ui-status-accent inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium">
-                    <LoaderCircle size={13} className="animate-spin" /> 保存中
-                  </span>
-                )}
-                {saveStatus === "saved" && (
-                  <motion.span
-                    initial={{ opacity: 0, scale: 0.92 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    className="ui-status-success inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium"
-                  >
-                    <CheckCircle2 size={13} /> 已保存
-                  </motion.span>
-                )}
-                {dirty && saveStatus !== "saving" && saveStatus !== "error" && (
-                  <span className="ui-status-warning inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium">
-                    <AlertTriangle size={13} /> 未保存
-                  </span>
-                )}
-                {saveStatus === "error" && (
-                  <span className="ui-status-danger inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium">
-                    <AlertTriangle size={13} /> 保存失败
-                  </span>
-                )}
-              </div>
-            </div>
-          </div>
-
-          <div className="today-actions ui-soft-divider mt-2 grid grid-cols-2 gap-2 border-t pt-2 md:flex md:flex-wrap md:items-center xl:border-t-0 xl:pt-0">
-            {returnTo && onReturn && (
-              <button
-                type="button"
-                onClick={() => void requestReturn()}
-                className="ui-button-secondary col-span-2 w-full md:col-span-1 md:w-auto"
-                title={`返回刚才的${returnLabel}位置`}
-              >
-                <ChevronLeft size={14} /> 返回{returnLabel}
-              </button>
-            )}
-            <motion.button
-              whileTap={{ scale: 0.98 }}
-              onClick={handleManualSave}
-              disabled={saveStatus === "saving"}
-              className="ui-button-primary w-full md:w-auto"
-              title="手动保存（Ctrl / ⌘ + S）"
-            >
-              <Save size={14} /> 保存
-            </motion.button>
-
+            </> : <>
+              {returnTo && onReturn && <button className="journal-tool" onClick={() => void requestReturn()}>
+                <ChevronLeft size={15}/> 返回{returnLabel}
+              </button>}
+              <span role="status" className="journal-status">
+                {saveStatus === "saving" ? <LoaderCircle size={16} className="animate-spin"/> :
+                  saveStatus === "error" || loadError ? <AlertTriangle size={16}/> :
+                  article && !dirty && !loading ? <CloudCheck size={17}/> : null}
+                {status}
+              </span>
             {/* Template picker */}
             <DropdownMenu>
-              <DropdownMenuTrigger className="ui-button-secondary w-full md:w-auto">
-                <ClipboardList size={14} /> 模板
+              <DropdownMenuTrigger disabled={loading} className="journal-tool">
+                <ClipboardList size={14} /> 模板 <ChevronDown size={13}/>
               </DropdownMenuTrigger>
               <DropdownMenuContent
                 align="start"
@@ -1074,118 +940,29 @@ export default function TodayPage({
               </DropdownMenuContent>
             </DropdownMenu>
 
-            <div className="col-span-2 flex w-full gap-2 md:col-span-1 md:w-auto">
-              <button
-                type="button"
-                onClick={(event) => {
-                  aiTriggerRef.current = event.currentTarget;
-                  setAiMode("summary");
-                }}
-                className="ui-button-secondary flex-1 md:flex-none"
-              >
-                <Sparkles size={14} />
-                AI 总结
+
+              <button className="journal-tool journal-ai" disabled={loading || !content.trim()}
+                onClick={event => { aiTriggerRef.current = event.currentTarget; setAiMode("summary"); }}>
+                <Sparkles size={16}/> AI 总结
               </button>
-              <button
-                type="button"
-                onClick={(event) => {
-                  aiTriggerRef.current = event.currentTarget;
-                  setAiMode("knowledge");
-                }}
-                className="ui-button-secondary flex-1 md:flex-none"
-              >
-                <BookMarked size={14} />
-                提取知识
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={onToggleZen}
-              className="ui-button-ghost hidden md:inline-flex"
-              title="专注模式（隐藏侧栏与干扰）"
-            >
-              <Maximize2 size={14} /> 专注
-            </button>
-
-            <div className="col-span-2 flex items-center gap-2 md:ml-auto">
-              <button
-                type="button"
-                onClick={() => setMetaExpanded((value) => !value)}
-                className="ui-button-ghost min-w-0 flex-1"
-                aria-expanded={metaExpanded}
-                aria-controls="today-metadata"
-              >
-                <Smile size={14} />
-                心情与标签
-                {metaExpanded ? (
-                  <ChevronUp size={14} />
-                ) : (
-                  <ChevronDown size={14} />
-                )}
-              </button>
-
-              <div className="relative shrink-0 md:hidden" data-mobile-more>
-                <button
-                  type="button"
-                  onClick={() => setShowMobileMore((value) => !value)}
-                  className="ui-button-secondary h-10 w-10 px-0"
-                  aria-label="打开更多操作"
-                  title="更多操作"
-                >
-                  <MoreVertical size={16} />
-                </button>
-                <AnimatePresence>
-                  {showMobileMore && (
-                    <motion.div
-                      initial={{ opacity: 0, y: -4 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -4 }}
-                      transition={{ duration: 0.12 }}
-                      className="ui-floating-surface absolute right-0 top-full z-30 mt-2 w-36 rounded-xl p-1.5"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowMobileMore(false);
-                          onToggleZen?.();
-                        }}
-                        className="ui-button-ghost h-9 min-h-9 w-full justify-start gap-2 border-0 bg-transparent px-2.5 text-xs"
-                      >
-                        <Maximize2 size={14} /> 专注模式
-                      </button>
-                      {article && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowMobileMore(false);
-                            handleDelete();
-                          }}
-                          className="ui-button-danger h-9 min-h-9 w-full justify-start gap-2 border-0 bg-transparent px-2.5 text-xs"
-                        >
-                          <Trash2 size={14} /> 移入回收站
-                        </button>
-                      )}
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-              </div>
-            </div>
-
-            {article && (
-              <motion.button
-                whileTap={{ scale: 0.98 }}
-                onClick={handleDelete}
-                className="ui-button-ghost hidden text-[var(--ui-danger-text)] md:inline-flex"
-                title="移入回收站"
-              >
-                <Trash2 size={14} /> 移入回收站
-              </motion.button>
-            )}
+              <button className="journal-tool" title="专注编辑" aria-label="专注编辑"
+                onClick={() => { setMobilePane("edit"); onToggleZen?.(); }}><Maximize2 size={16}/></button>
+              <button className="ui-button-primary" title="保存（Ctrl / ⌘ + S）" onClick={handleManualSave}
+                disabled={loading || saveStatus === "saving"}><Save size={15}/> 保存</button>
+              <DropdownMenu>
+                <DropdownMenuTrigger ref={moreTriggerRef} className="journal-tool" aria-label="更多操作"><MoreHorizontal size={19}/></DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem disabled={loading || !content.trim()} onSelect={() => { aiTriggerRef.current = moreTriggerRef.current; setAiMode("knowledge"); }}>
+                    <BookMarked size={16}/> 提取知识
+                  </DropdownMenuItem>
+                  {article && <DropdownMenuItem className="text-[var(--ui-danger-text)]" onSelect={() => void handleDelete()}>
+                    <Trash2 size={16}/> 移入回收站
+                  </DropdownMenuItem>}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </>}
           </div>
-        </div>
-
-        )}
+        </header>
         <TodayAIPanel
           key={date}
           mode={aiMode}
@@ -1238,6 +1015,24 @@ export default function TodayPage({
         </AnimatePresence>
       </div>
 
+      <section className="journal-cover" hidden={zen}>
+        <h1>{dateContext === "今天" ? "今日记录" : dateContext === date ? "每日记录" : dateContext + "的记录"}
+          <span>·</span>{isMobile && weekday + " · "}{wordCount} 字
+          {isMobile && <span role="status"> · {status}</span>}
+        </h1>
+        {isMobile && mobilePane === "preview" ?
+          <h2>{title || (loading ? "正在读取…" : article ? "无标题" : "写下今天的收获")}</h2> :
+          null}
+        {(!isMobile || mobilePane === "edit") && !zen && titleInput}
+        <button className="journal-meta" aria-label="心情与标签" aria-expanded={metaExpanded}
+          aria-controls="today-metadata" disabled={loading} onClick={() => setMetaExpanded(value => !value)}>
+          <span>{mood || <Smile size={15}/>} {moods.find(item => item.emoji === mood)?.label || "心情"}</span>
+          {tags.length ? tags.slice(0,3).map(tag => <span key={tag}>#{tag}</span>) : <span><Tag size={14}/>添加标签</span>}
+          {tags.length > 3 && <span>+{tags.length-3}</span>}
+          {metaExpanded ? <ChevronUp size={15}/> : <ChevronDown size={15}/>}
+        </button>
+      </section>
+      {zen && <div className="mx-auto w-full max-w-2xl px-4">{titleInput}</div>}
       <div
         id="today-metadata"
         className={`${metaExpanded ? "block" : "hidden"} px-3 pb-3 md:px-8`}
@@ -1325,23 +1120,8 @@ export default function TodayPage({
         </div>
       </div>
 
-      {(!isMobile || mobilePane === "edit") && <div
-        className={`today-title-block px-3 pb-2 md:px-8 ${zen ? "mx-auto w-full max-w-2xl" : ""}`}
-      >
-        <Textarea
-          ref={titleFieldRef}
-          rows={1}
-          value={title}
-          onChange={handleTitleChange}
-          placeholder="为这一天写个标题…"
-          aria-label="今日记录标题"
-          disabled={isMobile && loading}
-          className="today-title-input w-full resize-none overflow-hidden border-0 bg-transparent text-2xl font-semibold text-[var(--ui-text)] outline-hidden placeholder:text-[var(--ui-text-disabled)] md:text-2xl"
-        />
-      </div>}
-
       {!isMobile && !wide && !zen && <div className="today-narrow-tabs" role="group" aria-label="今日记录视图"><button className="ui-button-secondary" aria-pressed={mobilePane === "edit"} onClick={()=>setMobilePane("edit")}>编辑记录</button><button className="ui-button-secondary" aria-pressed={mobilePane === "preview"} onClick={()=>setMobilePane("preview")}>阅读预览</button></div>}
-      <div className="today-workspace flex-1 min-h-0 px-3 pb-28 md:px-8 md:pb-6" data-pane={mobilePane} data-wide={wide} data-zen={zen}>
+      <div className="today-workspace flex-1 min-h-0" data-pane={mobilePane} data-wide={wide} data-zen={zen}>
         {wide && !zen ? <ResponsiveSplit workspace="today" first={editorPane} second={previewPane}/> : <>{(!isMobile || !loading && (zen || mobilePane === "edit")) && editorPane}{previewPane}</>}
       </div>
       {dialog}
@@ -1352,79 +1132,22 @@ export default function TodayPage({
 function TodayMarkdownPreview({
   content,
   isMobile,
-  title,
   onWikiLink,
   onRepairContent,
   children,
 }: {
   content: string;
   isMobile: boolean;
-  title: string;
   onWikiLink?: (title: string) => void;
   onRepairContent: (fixedContent: string) => void;
   children: ReactNode;
 }) {
   const surface = useRef<HTMLDivElement>(null);
-  const destination = useRef<HTMLHeadingElement | null>(null);
-  const [headings, setHeadings] = useState<HTMLHeadingElement[]>([]);
-  const [open, setOpen] = useState(false);
-
-  useEffect(() => {
-    const elements = surface.current?.querySelectorAll<HTMLHeadingElement>(
-      ".markdown-content > :is(h1, h2, h3, h4, h5, h6)",
-    );
-    const next = Array.from(elements ?? []).filter((heading) => heading.textContent?.trim());
-    setHeadings(next);
-    if (!next.length) setOpen(false);
-  }, [content]);
-
-  const firstLevel = headings.reduce((level, heading) => Math.min(level, Number(heading.tagName[1])), 6);
-
   return (
     <>
       <div className="today-preview-toolbar">
-        {isMobile ? (title.trim() && <h2 className="today-reading-title">{title}</h2>) : (
-          <span className="today-preview-label"><Eye size={15} aria-hidden="true" /> Markdown 预览</span>
-        )}
-        {headings.length > 0 && (
-          <Popover open={open} onOpenChange={setOpen}>
-            <PopoverTrigger asChild>
-              <Button variant="ghost" size="small" className="today-outline-trigger" aria-label="正文目录">
-                <ListTree size={16} aria-hidden="true" /> 目录
-              </Button>
-            </PopoverTrigger>
-            <PopoverContent
-              align="end"
-              aria-label="正文目录"
-              className="today-outline"
-              onCloseAutoFocus={(event) => {
-                const heading = destination.current;
-                destination.current = null;
-                if (!heading?.isConnected) return;
-                event.preventDefault();
-                heading.tabIndex = -1;
-                heading.focus({ preventScroll: true });
-                const scroller = surface.current;
-                if (isMobile) heading.scrollIntoView({ block: "start" });
-                else if (scroller) scroller.scrollTop += heading.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 20;
-              }}
-            >
-              <p className="today-outline-title">正文目录</p>
-              <ol className="today-outline-list">
-                {headings.map((heading, index) => (
-                  <li key={index} style={{ paddingInlineStart: Math.min(3, Number(heading.tagName[1]) - firstLevel) * 12 }}>
-                    <Button variant="ghost" className="today-outline-link" onClick={() => {
-                      destination.current = heading;
-                      setOpen(false);
-                    }}>
-                      {heading.textContent}
-                    </Button>
-                  </li>
-                ))}
-              </ol>
-            </PopoverContent>
-          </Popover>
-        )}
+        <span className="today-preview-label"><Eye size={16} aria-hidden="true" /> {isMobile ? "正文" : "实时预览"}</span>
+        <MarkdownOutline surface={surface} content={content} scrollSurface={!isMobile}/>
       </div>
       <div ref={surface} className="today-preview-surface ui-editor-surface min-h-0 overflow-y-auto md:flex-1">
         <ReadingSurface className="today-reading-document mx-auto">
