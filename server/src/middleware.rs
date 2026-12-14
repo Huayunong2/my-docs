@@ -181,7 +181,7 @@ pub(crate) async fn require_api_token(
         .map(str::trim);
 
     // Never treat an Agent credential as an owner, even in loopback development mode.
-    if provided.is_some_and(|token| token.starts_with("dsmcp_")) {
+    if provided.is_some_and(|token| token.starts_with("dsmcp_") || token.starts_with("dspair_")) {
         return Err((StatusCode::UNAUTHORIZED, "Unauthorized".into()));
     }
     let expected = std::env::var("DAILY_SUMMARY_TOKEN").ok();

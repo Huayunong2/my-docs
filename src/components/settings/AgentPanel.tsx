@@ -14,7 +14,7 @@ export default function AgentPanel({ transfers = false }) {
       description={
         transfers
           ? "查看导出、预检结果和导入前快照。"
-          : "通过 MCP 授权 Codex 等客户端读取资料、写入记录或迁移数据。"
+          : "复制一段提示词，让 Codex 等 Agent 接入 MCP，整理记录、撰写回顾或迁移数据。"
       }
       onToggle={(e) => setOpen(e.currentTarget.open)}
     >

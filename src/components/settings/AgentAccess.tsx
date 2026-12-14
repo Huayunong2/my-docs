@@ -4,6 +4,8 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { Copy, Plus, RefreshCw, X } from "lucide-react";
 import { toast } from "sonner";
 import * as api from "../../lib/api";
+import { agentKeys, connectionPrompt, isMcpUrl } from "../../lib/agentOnboarding";
+import { AgentPairing, PermissionPresets, TaskPrompts, type Invitation } from "./AgentPairing";
 import { copyText } from "../../lib/clipboard";
 import { Button, IconButton } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
@@ -49,10 +51,11 @@ const phases: Record<string, string> = {
   failed: "失败",
 };
 const time = (utc: string) => new Date(utc.replace(" ", "T") + "Z").toLocaleString();
-type Mode = "create" | "edit" | "rotate" | "revoke" | "secret";
-type Editor = { mode: Mode; client?: api.AgentClient; token?: string; id?: string };
+type Mode = "invite" | "create" | "edit" | "rotate" | "revoke" | "secret";
+type Editor = { mode: Mode; client?: api.AgentClient; token?: string; id?: string; invitation?: Invitation };
 const titles = {
   create: "新建授权",
+  invite: "接入 Agent",
   edit: "管理授权",
   rotate: "重置令牌",
   revoke: "撤销授权",
@@ -72,9 +75,11 @@ function Jobs({ items }: { items: api.AgentJob[] }) {
   return (
     <>
       <p>
-        在「连接服务 → Agent 接入」为源端授权导出，为目标端授权导入。文件有效期 30
-        分钟。目标已有数据时，先核对实例和数量，再决定是否允许替换。
+        打开「连接服务 → Agent
+        接入」，在源端选「从这里迁出」，在目标端选「迁入到这里」。把两段接入提示词发给同一个
+        Agent，再复制目标端的迁入任务提示词。已有完整 ZIP 时只需接入目标端。
       </p>
+      <p>文件有效期 30 分钟。目标已有数据时，先核对实例和数量，再决定是否允许替换。</p>
       {!items.length && <p>暂无迁移任务</p>}
       {items.map(({ id, direction, updated_at, state, summary: s }) => (
         <div className="agent-item" key={id}>
@@ -124,8 +129,7 @@ function Jobs({ items }: { items: api.AgentJob[] }) {
 }
 
 function Config({ id, url }: { id: string; url: string }) {
-  const alias = "ds_" + id.slice(0, 8);
-  const key = "DAILY_SUMMARY_MCP_" + alias.toUpperCase();
+  const { alias, key } = agentKeys(id);
   const config =
     "[mcp_servers." +
     alias +
@@ -151,35 +155,45 @@ function Config({ id, url }: { id: string; url: string }) {
 
 export default function AgentAccess({ transfers }: { transfers: boolean }) {
   const url = api.getMcpEndpoint();
+  const [editor, setEditor] = useState<Editor>();
   const query = useQuery({
     queryKey: ["agentDashboard", url],
     queryFn: ({ signal }) => api.getAgentDashboard({ signal }),
     retry: false,
-    refetchInterval: transfers ? 15000 : false,
+    refetchOnWindowFocus: true,
+    refetchInterval: ({ state }) => {
+      if (transfers) return 15000;
+      if (state.status === "error" || editor?.mode !== "invite") return false;
+      const current = state.data?.clients.find((c) => c.id === editor.client?.id);
+      return current && !current.used_at ? 3000 : false;
+    },
   });
-  const [editor, setEditor] = useState<Editor>();
   const [name, setName] = useState("");
   const [scopes, setScopes] = useState<api.AgentPermission[]>([]);
   const [visible, setVisible] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const dialog = useRef<HTMLDivElement | null>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const add = useRef<HTMLButtonElement | null>(null);
   const { data } = query;
   const open = (el: HTMLButtonElement, client?: api.AgentClient) => {
     trigger.current = el;
     setVisible(false);
-    setName(client?.name ?? "");
+    const names = new Set(data?.clients.map((c) => c.name));
+    let suggested = "我的 Agent";
+    for (let index = 2; names.has(suggested); index++) suggested = "我的 Agent " + index;
+    setName(client?.name ?? suggested);
     setScopes(client?.permissions ?? ["read"]);
     setError("");
-    setEditor({ mode: client ? "edit" : "create", client });
+    setEditor({ mode: client?.pairing_pending ? "invite" : client ? "edit" : "create", client });
   };
   function toggle(role: api.AgentPermission, on: boolean) {
     setScopes((current) =>
       on ? [...current, role] : current.filter((r) => r !== role && !(role === "write" && r === "replace")),
     );
   }
-  async function submit() {
+  async function submit(invite = false) {
     if (!editor || busy) return;
     if ((editor.mode === "edit" || editor.mode === "create") && (!name.trim() || !scopes.length)) {
       setError("请输入名称并选择至少一项权限");
@@ -189,7 +203,30 @@ export default function AgentAccess({ transfers }: { transfers: boolean }) {
     setBusy(true);
     setError("");
     try {
-      if (mode === "revoke" && client) {
+      if (invite) {
+        if (!data || !isMcpUrl(url)) {
+          setError("请先核对服务器地址。");
+          return;
+        }
+        const access = { name: name.trim(), permissions: scopes };
+        const result = client ? await api.renewAgentInvitation(client.id) : await api.inviteAgent(access);
+        const prompt = connectionPrompt(url, data.instance, result);
+        const copied = await copyText(prompt, dialog.current).then(
+          () => true,
+          () => false,
+        );
+        setEditor({
+          mode: "invite",
+          client: {
+            ...access,
+            id: result.id,
+            created_at: result.created_at,
+            used_at: null,
+            pairing_pending: true,
+          },
+          invitation: { prompt, copied, createdAt: result.created_at },
+        });
+      } else if (mode === "revoke" && client) {
         await api.revokeAgent(client.id);
         setEditor(undefined);
         toast.success("已撤销授权");
@@ -207,7 +244,12 @@ export default function AgentAccess({ transfers }: { transfers: boolean }) {
       }
       void query.refetch();
     } catch (e) {
-      setError(api.getErrorMessage(e));
+      if (invite && e instanceof api.ApiError && e.status === 409) {
+        setError("接入码已被使用或撤销，请核对授权状态。");
+        void query.refetch();
+      } else {
+        setError(api.getErrorMessage(e));
+      }
     } finally {
       setBusy(false);
     }
@@ -225,6 +267,18 @@ export default function AgentAccess({ transfers }: { transfers: boolean }) {
     ) : (
       <LoadingState label="正在读取授权…" rows={2} />
     );
+  const pairing = data.pairing_supported && isMcpUrl(url);
+  const descriptions = {
+    invite: "",
+    create: pairing
+      ? "按用途选择权限。接入码不设期限，首次接入后 Agent 自动使用长期令牌。"
+      : "按用途选择权限，将令牌保存在客户端的启动环境中。",
+    edit: "外部 Agent 可在授权范围内直接操作此服务器。",
+    secret: "令牌只显示一次。请保存在客户端环境变量中，避免粘贴到聊天或配置文件。",
+    rotate: "重置后，原令牌立即失效，需更新客户端环境变量。",
+    revoke: "撤销后，接入码和令牌立即失效，已写入的内容会保留。",
+  };
+  const current = data.clients.find((c) => c.id === editor?.client?.id);
   const form = editor && (editor.mode === "edit" || editor.mode === "create");
   return (
     <div className="agent-ui">
@@ -245,37 +299,59 @@ export default function AgentAccess({ transfers }: { transfers: boolean }) {
       {query.isRefetchError && (
         <InlineError message="刷新失败，以下为上次读取的信息。" onRetry={() => void query.refetch()} />
       )}
+      {url.startsWith("http:") && !api.isLoopbackServerUrl(url) && (
+        <StatusBox
+          tone="warn"
+          message="当前通过 HTTP 接入和迁移，接入码、令牌和数据会明文传输。仅限有访问限制的可信网络，公网请用 HTTPS。"
+        />
+      )}
       {transfers ? (
         <Jobs items={data.jobs} />
       ) : (
         <>
-          {!url.startsWith("https:") && !api.isLoopbackServerUrl(url) && (
-            <StatusBox
-              tone="warn"
-              message="当前为明文 HTTP。公网接入请使用 HTTPS，迁移脚本仅接受 HTTPS 或本机地址。"
-            />
-          )}
-          <div className="agent-row">
-            <p>
-              {data.clients.length
-                ? data.clients.length + " 个已授权客户端"
-                : "尚未授权客户端。每个客户端使用独立令牌。"}
-            </p>
+          <div className="agent-row agent-step">
+            <div>
+              <strong>{pairing ? "让 Agent 自动配置 MCP" : "手动配置 MCP"}</strong>
+              <p>
+                {pairing
+                  ? "新建授权，选好用途，把复制的提示词发给能执行命令的 Agent。接入后可直接复制任务示例。"
+                  : data.pairing_supported
+                    ? "请核对服务器地址后使用快速接入。"
+                    : "当前服务端支持手动令牌。升级服务端后可复制提示词自动接入。"}
+              </p>
+              {pairing && api.isLoopbackServerUrl(url) && (
+                <p>当前是本机地址，Agent 需能访问这台设备的本地服务。</p>
+              )}
+            </div>
             <Button ref={add} variant="primary" onClick={(e) => open(e.currentTarget)}>
               <Plus size={16} />
               新建授权
             </Button>
           </div>
           {data.clients.map((client) => (
-            <div key={client.id} className="agent-item agent-row">
-              <div>
-                <strong>{client.name}</strong>
-                <p>{client.permissions.map((s) => rights[s][0]).join(" · ")}</p>
-                <p>{client.used_at ? "最近使用 " + time(client.used_at) : "尚未使用"}</p>
+            <div key={client.id} className="agent-item">
+              <div className="agent-row">
+                <div>
+                  <strong>{client.name}</strong>
+                  <p>{client.permissions.map((s) => rights[s][0]).join(" · ")}</p>
+                  <p>
+                    {client.pairing_pending
+                      ? "等待接入 · 不设期限"
+                      : client.used_at
+                        ? "最近使用 " + time(client.used_at)
+                        : "尚未使用"}
+                  </p>
+                </div>
+                <Button aria-label={"管理授权 " + client.name} onClick={(e) => open(e.currentTarget, client)}>
+                  {client.pairing_pending ? "查看接入" : "管理"}
+                </Button>
               </div>
-              <Button aria-label={"管理授权 " + client.name} onClick={(e) => open(e.currentTarget, client)}>
-                管理
-              </Button>
+              {!client.pairing_pending && (
+                <details>
+                  <summary>复制任务提示词</summary>
+                  <TaskPrompts client={client} />
+                </details>
+              )}
             </div>
           ))}
           <details>
@@ -301,9 +377,10 @@ export default function AgentAccess({ transfers }: { transfers: boolean }) {
               <Dialog.Portal>
                 <Dialog.Overlay className="ui-overlay fixed inset-0 z-[80]" />
                 <Dialog.Content
+                  ref={dialog}
                   className="agent-ui agent-dialog"
                   onPointerDownOutside={(e) => {
-                    if (editor.token || busy) e.preventDefault();
+                    if (editor.token || editor.invitation || busy) e.preventDefault();
                   }}
                   onCloseAutoFocus={(e) => {
                     e.preventDefault();
@@ -319,21 +396,48 @@ export default function AgentAccess({ transfers }: { transfers: boolean }) {
                     </Dialog.Close>
                   </div>
                   <Dialog.Description>
-                    {editor.mode === "secret"
-                      ? "令牌只显示一次。请保存在客户端环境变量中，避免粘贴到聊天或配置文件。"
-                      : editor.mode === "rotate"
-                        ? "重置后，原令牌立即失效，需更新客户端环境变量。"
-                        : editor.mode === "revoke"
-                          ? "撤销后，客户端将无法继续访问此实例。已写入的内容会保留。"
-                          : "按用途选择权限。外部 Agent 可在授权范围内直接操作此服务器。"}
+                    {editor.mode === "invite" && editor.client
+                      ? editor.client.name +
+                        " · " +
+                        (current ?? editor.client).permissions.map((s) => rights[s][0]).join("、")
+                      : descriptions[editor.mode]}
                   </Dialog.Description>
                   {error && <InlineError message={error} />}
-                  {form ? (
+                  {editor.mode === "invite" && editor.client ? (
+                    <>
+                      {query.isRefetchError && (
+                        <InlineError message="无法获取连接状态。" onRetry={() => void query.refetch()} />
+                      )}
+                      {!current && !query.isFetching && !query.isRefetchError ? (
+                        <p role="status">此授权已撤销，请关闭窗口后新建授权。</p>
+                      ) : (
+                        <AgentPairing
+                          key={editor.invitation?.createdAt ?? "pending"}
+                          client={current ?? editor.client}
+                          invitation={editor.invitation}
+                          busy={busy}
+                          onRenew={() => void submit(true)}
+                        />
+                      )}
+                      <div className="agent-actions">
+                        <Button
+                          disabled={busy || !current}
+                          variant="danger"
+                          onClick={() => setEditor({ mode: "revoke", client: current })}
+                        >
+                          撤销授权
+                        </Button>
+                        <Dialog.Close asChild>
+                          <Button disabled={busy}>关闭窗口</Button>
+                        </Dialog.Close>
+                      </div>
+                    </>
+                  ) : form ? (
                     <form
                       noValidate
                       onSubmit={(e) => {
                         e.preventDefault();
-                        void submit();
+                        void submit(editor.mode === "create" && pairing);
                       }}
                     >
                       <Field
@@ -342,10 +446,12 @@ export default function AgentAccess({ transfers }: { transfers: boolean }) {
                         value={name}
                         onChange={(e) => setName(e.target.value)}
                         maxLength={60}
+                        disabled={busy}
                         required
                       />
                       <fieldset disabled={busy}>
                         <legend>访问权限</legend>
+                        <PermissionPresets scopes={scopes} onSelect={setScopes} />
                         <div className="agent-grid">
                           {(Object.keys(rights) as api.AgentPermission[]).map((r) => (
                             <label key={r}>
@@ -389,13 +495,30 @@ export default function AgentAccess({ transfers }: { transfers: boolean }) {
                             </Button>
                           </>
                         )}
+                        {editor.mode === "create" && pairing && (
+                          <Button
+                            disabled={busy || !name.trim() || !scopes.length}
+                            onClick={() => void submit()}
+                          >
+                            创建并显示令牌
+                          </Button>
+                        )}
                         <Button
                           type="submit"
                           variant="primary"
                           disabled={!name.trim() || !scopes.length}
                           loading={busy}
                         >
-                          {editor.client ? "保存授权" : "创建并显示令牌"}
+                          {editor.client ? (
+                            "保存授权"
+                          ) : pairing ? (
+                            <>
+                              <Copy size={16} />
+                              生成并复制提示词
+                            </>
+                          ) : (
+                            "创建并显示令牌"
+                          )}
                         </Button>
                       </div>
                     </form>
@@ -425,7 +548,15 @@ export default function AgentAccess({ transfers }: { transfers: boolean }) {
                     </>
                   ) : (
                     <div className="agent-actions">
-                      <Button disabled={busy} onClick={() => setEditor({ ...editor, mode: "edit" })}>
+                      <Button
+                        disabled={busy}
+                        onClick={() =>
+                          setEditor({
+                            ...editor,
+                            mode: editor.client?.pairing_pending ? "invite" : "edit",
+                          })
+                        }
+                      >
                         返回
                       </Button>
                       <Button variant="danger" loading={busy} onClick={() => void submit()}>

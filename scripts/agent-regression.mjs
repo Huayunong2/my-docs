@@ -85,6 +85,51 @@ try {
   await a.api("/agent/connections", null, a.localTest, 403);
   await a.api("/mcp", {}, a.localTest, 401);
   const read = await a.issue(["read"]);
+  const grant = { name: "快捷接入", permissions: ["read"] };
+  await a.api("/agent/pairings", grant, "", 401);
+  await a.api("/agent/pairings", grant, a.localTest, 403);
+  await a.api("/agent/pairings", grant, read.token, 401);
+  const pending = await a.api("/agent/pairings", grant);
+  const pairPath = "/mcp/pair/" + pending.id;
+  assert(pending.code?.startsWith("dspair_") && !pending.token);
+  const dashboard = await a.api("/agent/connections");
+  assert(dashboard.pairing_supported && !JSON.stringify(dashboard).includes(pending.code));
+  assert(!("pairing_ttl_seconds" in dashboard) && !("expires_at" in pending));
+  assert.equal(dashboard.clients.find((c) => c.id === pending.id).pairing_pending, true);
+  await a.api("/mcp", {}, pending.code, 401);
+  await a.api("/articles", null, pending.code, 401);
+  await a.api(pairPath, {}, a.owner, 401);
+  await a.api(pairPath, {}, read.token, 401);
+  await a.api(pairPath, {}, pending.code, 403, "POST", { Origin: "https://invalid.example" });
+  await a.api("/mcp/pair/" + read.id, {}, pending.code, 401);
+  const renewed = await a.api("/agent/pairings/" + pending.id, {});
+  await a.api(pairPath, {}, pending.code, 401);
+  const redeem = () =>
+    fetch(a.url + pairPath, {
+      method: "POST",
+      headers: { Authorization: "Bearer " + renewed.code },
+      redirect: "error",
+    });
+  const attempts = await Promise.all([redeem(), redeem()]);
+  assert.deepEqual(attempts.map((r) => r.status).sort(), [200, 401]);
+  const response = attempts.find((r) => r.ok);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  const paired = await response.json();
+  assert(
+    paired.token?.startsWith("dsmcp_") && paired.id === pending.id && paired.instance === dashboard.instance,
+  );
+  await a.api("/agent/pairings/" + pending.id, {}, undefined, 409);
+  await a.api(pairPath, {}, renewed.code, 401);
+  assert.deepEqual((await a.call(paired.token, "get_workspace_info")).permissions, ["read"]);
+  const updated = await a.api("/agent/connections");
+  assert(!JSON.stringify(updated).includes(paired.token));
+  assert.equal(updated.clients.find((c) => c.id === pending.id).pairing_pending, false);
+  await a.api("/agent/connections/" + pending.id, null, undefined, 204, "DELETE");
+  await a.api("/mcp", {}, paired.token, 401);
+  const cancelled = await a.api("/agent/pairings", grant);
+  await a.api("/agent/connections/" + cancelled.id, null, undefined, 204, "DELETE");
+  await a.api("/mcp/pair/" + cancelled.id, {}, cancelled.code, 401);
+  console.log("PASS one-time pairing, concurrent redemption, scopes, renewal and cancellation");
   const workspace = await a.call(read.token, "get_workspace_info");
   assert.equal(workspace.instance, (await a.api("/agent/connections")).instance);
   assert.deepEqual(workspace.permissions, ["read"]);
@@ -254,21 +299,26 @@ try {
     );
   const bytes = await download();
   async function relay(id, ...args) {
+    // IPv4-mapped addresses exercise the remote HTTP policy without leaving loopback.
+    const http = (base) => base.replace("127.0.0.1", "[::ffff:127.0.0.1]") + "/mcp";
     const proc = spawn(
       process.execPath,
       ["scripts/agent-transfer.mjs", "--to", "new", "--import", id, ...args],
       {
         env: {
           PATH: process.env.PATH,
-          DAILY_SUMMARY_MCP_OLD_URL: a.url + "/mcp",
-          DAILY_SUMMARY_MCP_NEW_URL: b.url + "/mcp",
+          DAILY_SUMMARY_MCP_OLD_URL: http(a.url),
+          DAILY_SUMMARY_MCP_NEW_URL: http(b.url),
           DAILY_SUMMARY_MCP_OLD_TOKEN: source.token,
           DAILY_SUMMARY_MCP_NEW_TOKEN: dest.token,
         },
-        stdio: ["ignore", "ignore", "inherit"],
+        stdio: ["ignore", "ignore", "pipe"],
       },
     );
-    assert.equal((await once(proc, "exit"))[0], 0);
+    let warnings = "";
+    proc.stderr.on("data", (chunk) => (warnings += chunk));
+    assert.equal((await once(proc, "close"))[0], 0);
+    assert(warnings.includes("HTTP") && warnings.includes("明文") && !warnings.includes("dsmcp_"));
   }
   await relay(imp.transfer_id, "--from", "old", "--export", exp.transfer_id);
   const ready = await status(imp.transfer_id);
@@ -340,30 +390,52 @@ async function browserCheck(a, tool, date, reviewPath) {
       await route.fulfill({ response });
     });
     const btn = (name) => page.getByRole("button", { name, exact: true });
+    await page.addInitScript(() => {
+      // Never send a test credential to the system clipboard.
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: async (value) => {
+            window.testClipboard = value;
+          },
+        },
+      });
+      localStorage.setItem("accentTheme", "emerald");
+    });
     await page.goto(origin + "/settings?tab=connect");
     await page.locator("#settings-agent > summary").click();
     await btn("新建授权").click();
     const modal = page.getByRole("dialog");
-    for (const [width, height] of [
-      [320, 540],
-      [768, 650],
-      [1440, 900],
-      [360, 700],
-    ]) {
-      await page.setViewportSize({ width, height });
-      await page.evaluate(
-        () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
-      );
-      const rect = await modal.boundingBox();
-      assert(
-        rect &&
-          rect.x >= 0 &&
-          rect.y >= 0 &&
-          rect.x + rect.width <= width + 1 &&
-          rect.y + rect.height <= height + 1,
-      );
-      assert(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
-    }
+    const checkBounds = async () => {
+      for (const colorScheme of ["dark", "light"]) {
+        await page.emulateMedia({ colorScheme });
+        for (const [width, height] of [
+          [320, 540],
+          [320, 568],
+          [390, 844],
+          [768, 650],
+          [1024, 768],
+          [1280, 800],
+          [1440, 900],
+          [360, 700],
+        ]) {
+          await page.setViewportSize({ width, height });
+          await page.evaluate(
+            () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+          );
+          const rect = await modal.boundingBox();
+          assert(
+            rect &&
+              rect.x >= 0 &&
+              rect.y >= 0 &&
+              rect.x + rect.width <= width + 1 &&
+              rect.y + rect.height <= height + 1,
+          );
+          assert(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+        }
+      }
+    };
+    await checkBounds();
     await modal.getByLabel("客户端名称").fill("浏览器接入");
     const replace = modal.getByRole("checkbox", { name: /替换记录/ });
     assert(await replace.isDisabled());
@@ -386,6 +458,93 @@ async function browserCheck(a, tool, date, reviewPath) {
     await btn("撤销授权").click();
     await btn("确认撤销授权").click();
     await modal.waitFor({ state: "hidden" });
+    await btn("新建授权").click();
+    assert(await modal.getByRole("checkbox", { name: /读取资料/ }).isChecked());
+    assert.equal(await modal.getByRole("checkbox", { checked: true }).count(), 1);
+    await modal.getByLabel("客户端名称").fill("快捷授权");
+    await btn("日报与回顾").press("Space");
+    assert.equal(await modal.getByRole("checkbox", { checked: true }).count(), 3);
+    await btn("生成并复制提示词").click();
+    await btn("再次复制提示词").waitFor();
+    const text = await page.evaluate(() => window.testClipboard);
+    assert(text.includes("get_workspace_info") && !text.includes("dsmcp_") && !text.includes(a.owner));
+    const invitation = JSON.parse(text.split("\n")[1]);
+    assert.equal(invitation.url, origin + "/api/mcp");
+    assert(!("expires_at" in invitation));
+    await modal.getByText(/不设期限/).waitFor();
+    assert.equal(invitation.pair, invitation.url + "/pair/" + invitation.id);
+    assert(text.includes("codex mcp add ds_" + invitation.id.slice(0, 8)));
+    const hasSecrets = () =>
+      page.evaluate(() =>
+        [JSON.stringify(localStorage), JSON.stringify(sessionStorage)].some((v) => /dsmcp_|dspair_/.test(v)),
+      );
+    assert(!(await hasSecrets()));
+    await btn("查看提示词").click();
+    await checkBounds();
+    assert((await modal.getByLabel("接入提示词").inputValue()) === text);
+    const credentials = await fetch(a.url + new URL(invitation.pair).pathname.slice(4), {
+      method: "POST",
+      redirect: "error",
+      headers: { Authorization: "Bearer " + invitation.code },
+    }).then((r) => r.json());
+    assert.equal(credentials.instance, invitation.instance);
+    assert.equal(credentials.id, invitation.id);
+    const verified = await a.call(credentials.token, "get_workspace_info");
+    assert.deepEqual(verified.permissions, ["read", "write", "review"]);
+    await modal.getByText("已连接", { exact: true }).waitFor();
+    await checkBounds();
+    assert.equal(await modal.getByLabel("接入提示词").count(), 0);
+    await btn("复制用 Git 写今日记录提示词").click();
+    const task = await page.evaluate(() => window.testClipboard);
+    assert(task.includes("write_record") && !task.includes("dspair_") && !task.includes("dsmcp_"));
+    await page.keyboard.press("Escape");
+    await modal.waitFor({ state: "hidden" });
+    await page.waitForFunction(() => document.activeElement?.textContent?.includes("新建授权"));
+    await btn("新建授权").click();
+    await modal.getByLabel("客户端名称").fill("迁移助手");
+    await btn("迁入到这里").click();
+    assert.equal(await modal.getByRole("checkbox", { checked: true }).count(), 1);
+    assert(await modal.getByRole("checkbox", { name: /导入迁移包/ }).isChecked());
+    await page.evaluate(
+      () =>
+        (navigator.clipboard.writeText = async () => {
+          throw Error("unavailable");
+        }),
+    );
+    await btn("生成并复制提示词").click();
+    const fallback = modal.getByLabel("接入提示词");
+    await fallback.waitFor();
+    const old = JSON.parse((await fallback.inputValue()).split("\n")[1]);
+    await page.keyboard.press("Escape");
+    await btn("管理授权 迁移助手").click();
+    await page.evaluate(() => {
+      // Simulate an HTTP page where only synchronous copy is available.
+      Object.defineProperty(navigator, "clipboard", { value: undefined });
+      document.execCommand = (cmd) => {
+        const selected = document.activeElement;
+        if (
+          cmd !== "copy" ||
+          !(selected instanceof HTMLTextAreaElement) ||
+          !selected.closest('[role="dialog"]')
+        )
+          return false;
+        window.testClipboard = selected.value.slice(selected.selectionStart, selected.selectionEnd);
+        return true;
+      };
+    });
+    await btn("重新生成并复制").click();
+    await btn("再次复制提示词").waitFor();
+    const replacement = JSON.parse((await page.evaluate(() => window.testClipboard)).split("\n")[1]);
+    assert(replacement.id === old.id && replacement.code !== old.code);
+    await a.api("/mcp/pair/" + old.id, {}, old.code, 401);
+    await btn("撤销授权").click();
+    await btn("确认撤销授权").click();
+    await modal.waitFor({ state: "hidden" });
+    await a.api("/mcp/pair/" + old.id, {}, replacement.code, 401);
+    assert(!(await hasSecrets()));
+    console.log(
+      "PASS prompt copy, real pairing, permissions, task examples, clipboard fallback and keyboard focus",
+    );
     await page.goto(origin + "/settings?tab=export");
     await page.getByText("Agent 迁移任务", { exact: true }).click();
     await page.getByText("暂无迁移任务", { exact: true }).waitFor();

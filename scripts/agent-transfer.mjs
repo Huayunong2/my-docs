@@ -17,15 +17,15 @@ function endpoint(alias, id) {
     !url ||
     url.username ||
     url.password ||
-    url.search ||
-    url.hash ||
+    raw.includes("?") ||
+    raw.includes("#") ||
     !url.pathname.endsWith("/api/mcp") ||
-    !(
-      url.protocol === "https:" ||
-      (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))
-    )
+    !["http:", "https:"].includes(url.protocol)
   ) {
-    throw Error("请使用 HTTPS 或本机回环地址，路径以 /api/mcp 结尾");
+    throw Error("请使用以 /api/mcp 结尾的 HTTP 或 HTTPS 地址，不含账号、查询参数或片段");
+  }
+  if (url.protocol === "http:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
+    console.error(alias + " 使用 HTTP，令牌和迁移包将明文传输。仅限受控网络，公网请使用 HTTPS。");
   }
   return { url: url.href + "/transfers/" + id, headers: { Authorization: "Bearer " + token } };
 }

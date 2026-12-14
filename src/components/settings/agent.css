@@ -105,3 +105,56 @@
     }
   }
 }
+.agent-step {
+  background: var(--ui-surface-soft);
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--ui-border);
+}
+.agent-step strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+.agent-step p,
+.agent-tasks p {
+  margin-top: 4px;
+}
+.agent-ui .agent-presets {
+  justify-content: flex-start;
+  margin: 8px 0 12px;
+}
+.agent-presets button[aria-pressed="true"] {
+  color: var(--ui-accent-text);
+  border-color: currentColor;
+  background: var(--ui-surface-soft);
+}
+.agent-tasks {
+  display: grid;
+  gap: 12px;
+}
+.agent-tasks p {
+  user-select: text;
+  color: var(--ui-text);
+}
+.agent-dialog .ui-textarea {
+  max-height: 34dvh;
+  resize: vertical;
+  font-size: 14px;
+  line-height: 1.55;
+}
+.agent-ui :is(summary, button):focus-visible {
+  outline: 2px solid var(--ui-accent-text);
+  outline-offset: 2px;
+}
+@media (max-width: 480px) {
+  .agent-dialog .agent-actions:not(.agent-presets) > button,
+  .agent-step > button {
+    flex: 1 1 auto;
+  }
+  .agent-ui .agent-actions > button,
+  .agent-ui summary {
+    min-height: 40px;
+  }
+}

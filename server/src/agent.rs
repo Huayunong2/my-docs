@@ -5,7 +5,7 @@ use axum::{
     http::{header, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{any, get, put},
+    routing::{any, get, post, put},
     Extension, Json, Router,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -92,6 +92,8 @@ pub(crate) fn management() -> Router<Shared> {
         .route("/agent/versions", get(versions))
         .route("/agent/versions/:id", get(version).post(restore))
         .route("/agent/connections", get(dashboard).post(issue))
+        .route("/agent/pairings", post(invite))
+        .route("/agent/pairings/:id", post(renew))
         .route("/agent/connections/:id", put(update).delete(revoke))
 }
 async fn versions(State(db): State<Shared>) -> Outcome<Json<Value>> {
@@ -119,6 +121,12 @@ async fn dashboard(State(db): State<Shared>) -> Outcome<Json<Value>> {
 }
 async fn issue(State(db): State<Shared>, Json(access): Json<Access>) -> Outcome<Json<Value>> {
     blocking(db, move |db| db.set_agent(None, access).map(Json)).await
+}
+async fn invite(State(db): State<Shared>, Json(access): Json<Access>) -> Outcome<Json<Value>> {
+    blocking(db, move |db| db.invite_agent(access).map(Json)).await
+}
+async fn renew(State(db): State<Shared>, Path(id): Path<String>) -> Outcome<Json<Value>> {
+    blocking(db, move |db| db.renew_invitation(&id).map(Json)).await
 }
 async fn update(
     State(db): State<Shared>,
@@ -158,8 +166,10 @@ pub(crate) fn protocol(state: Shared) -> Router<Shared> {
         .route("/mcp", any(serve))
         .route("/mcp/transfers/:id", get(download).put(upload))
         .route_layer(middleware::from_fn_with_state(state, authenticate))
+        // Only the single-use code is accepted on this route.
+        .route("/mcp/pair/:id", post(pair))
 }
-async fn authenticate(State(db): State<Shared>, mut req: Request, next: Next) -> Outcome<Response> {
+fn bearer_hash(req: &mut Request, prefix: &str) -> Outcome<String> {
     // This is a machine endpoint. Reject browser origins unless explicitly trusted.
     if let Some(origin) = req.headers().get(header::ORIGIN) {
         let origin = origin.to_str().map_err(|_| Failure("forbidden"))?;
@@ -174,9 +184,21 @@ async fn authenticate(State(db): State<Shared>, mut req: Request, next: Next) ->
     let token = token
         .to_str()
         .ok()
-        .and_then(|s| s.strip_prefix("Bearer dsmcp_"))
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .filter(|s| s.starts_with(prefix))
         .ok_or(Failure("unauthorized"))?;
-    let hash = digest(format!("dsmcp_{token}").as_bytes());
+    Ok(digest(token.as_bytes()))
+}
+async fn pair(
+    State(db): State<Shared>,
+    Path(id): Path<String>,
+    mut req: Request,
+) -> Outcome<Json<Value>> {
+    let hash = bearer_hash(&mut req, "dspair_")?;
+    blocking(db, move |db| db.pair_agent(&id, &hash).map(Json)).await
+}
+async fn authenticate(State(db): State<Shared>, mut req: Request, next: Next) -> Outcome<Response> {
+    let hash = bearer_hash(&mut req, "dsmcp_")?;
     let key = hash.clone();
     let client = blocking(db.clone(), move |db| {
         db.agent_client(&key)?.ok_or(Failure("unauthorized"))

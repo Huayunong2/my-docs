@@ -1481,13 +1481,20 @@ export async function saveKnowledgeCandidateDrafts(candidates:(KnowledgeCardImpo
 }
 export type AgentPermission = "read" | "write" | "replace" | "review" | "export" | "import";
 export interface AgentAccess { name: string; permissions: AgentPermission[] }
-export interface AgentClient extends AgentAccess { id: string; used_at: string | null; created_at: string }
+export interface AgentClient extends AgentAccess {
+  id: string;
+  used_at: string | null;
+  created_at: string;
+  pairing_pending?: boolean;
+}
+export interface AgentInvitation { id: string; code: string; created_at: string }
 export interface AgentJob {
   id: string; direction: "export" | "import"; updated_at: number; state: string;
   summary: { error?: string; bytes?: number; sha256?: string; target_empty?: boolean; legacy?: boolean;
     source?: Record<string, number>; report?: { snapshotName: string } };
 }
 export interface AgentDashboard {
+  pairing_supported?: boolean;
   instance: string; clients: AgentClient[]; jobs: AgentJob[];
   events: { at: string; client: string; action: string; outcome: string }[];
 }
@@ -1496,6 +1503,12 @@ export function getMcpEndpoint() {
 }
 export function getAgentDashboard(options?: ReadRequestOptions) {
   return httpRequest<AgentDashboard>("/agent/connections", options);
+}
+export function inviteAgent(access: AgentAccess) {
+  return httpRequest<AgentInvitation>("/agent/pairings", { method: "POST", body: JSON.stringify(access) });
+}
+export function renewAgentInvitation(id: string) {
+  return httpRequest<AgentInvitation>("/agent/pairings/" + encodeURIComponent(id), { method: "POST" });
 }
 export function saveAgent(access: AgentAccess, id?: string, rotate = false) {
   return httpRequest<{id: string; token: string | null}>(id ? "/agent/connections/" + encodeURIComponent(id) : "/agent/connections",

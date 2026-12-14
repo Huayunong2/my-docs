@@ -7,7 +7,7 @@
  * some remote browsers then report execCommand("copy") as successful without
  * actually updating the system clipboard.
  */
-export async function copyText(text: string): Promise<void> {
+export async function copyText(text: string, fallbackRoot?: HTMLElement | null): Promise<void> {
   const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
   const secureContext = typeof window === "undefined" || window.isSecureContext !== false;
 
@@ -32,7 +32,10 @@ export async function copyText(text: string): Promise<void> {
     textarea.style.left = "-9999px";
     textarea.style.opacity = "0";
     textarea.style.pointerEvents = "none";
-    document.body.appendChild(textarea);
+    // Keep fallback selection inside the focus trap on plain HTTP pages.
+    const focused = document.activeElement;
+    const container = fallbackRoot ?? focused?.closest('[role="dialog"]') ?? document.body;
+    container.appendChild(textarea);
     try {
       textarea.focus({ preventScroll: true });
       textarea.select();
@@ -40,6 +43,9 @@ export async function copyText(text: string): Promise<void> {
       if (document.execCommand("copy")) return;
     } finally {
       textarea.remove();
+      if (focused && focused instanceof HTMLElement && focused.isConnected) {
+        focused.focus({ preventScroll: true });
+      }
     }
   }
 

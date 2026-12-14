@@ -6,6 +6,35 @@ fn parse_json(raw: String) -> Result<Value> {
     serde_json::from_str(&raw).map_err(|_| rusqlite::Error::InvalidQuery)
 }
 
+fn new_secret(prefix: &str) -> String {
+    format!(
+        "{prefix}{}{}",
+        Uuid::new_v4().simple(),
+        Uuid::new_v4().simple()
+    )
+}
+
+fn validate_access(access: &Access) -> Outcome<(&str, String)> {
+    let name = access.name.trim();
+    if name.is_empty()
+        || name.chars().count() > 60
+        || name.chars().any(char::is_control)
+        || access.permissions.is_empty()
+        || access.permissions.iter().any(|x| {
+            !matches!(
+                x.as_str(),
+                "read" | "write" | "replace" | "review" | "export" | "import"
+            )
+        })
+        || access.permissions.iter().any(|x| x == "replace")
+            && !access.permissions.iter().any(|x| x == "write")
+    {
+        return Err(Failure("invalid_access"));
+    }
+    let permissions = json!(access.permissions).to_string();
+    Ok((name, permissions))
+}
+
 impl Database {
     // A physical snapshot may contain revoked bearer digests. Never revive them.
     pub(crate) fn reset_agents_after_restore(&mut self) -> Result<()> {
@@ -40,45 +69,82 @@ impl Database {
     }
     pub(crate) fn agent_dashboard(&self) -> Result<Value> {
         self.expire_transfers()?;
-        let clients=self.conn.prepare("SELECT id,name,permissions,created_at,used_at FROM agent_clients ORDER BY rowid DESC")?.query_map([],|r|Ok(json!({
-            "id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"permissions":parse_json(r.get(2)?)?,
-            "created_at":r.get::<_,String>(3)?,"used_at":r.get::<_,Option<String>>(4)?
-        })))?.collect::<Result<Vec<_>>>()?;
+        // Normal token hashes are base64url. Only unclaimed invitations have the pair: prefix.
+        let clients = self
+            .conn
+            .prepare(
+                "SELECT id,name,permissions,created_at,used_at,digest GLOB 'pair:*'
+             FROM agent_clients ORDER BY rowid DESC",
+            )?
+            .query_map([], |r| {
+                Ok(json!({
+                    "id": r.get::<_,String>(0)?, "name": r.get::<_,String>(1)?,
+                    "permissions": parse_json(r.get(2)?)?, "created_at": r.get::<_,String>(3)?,
+                    "used_at": r.get::<_,Option<String>>(4)?, "pairing_pending": r.get::<_,bool>(5)?
+                }))
+            })?
+            .collect::<Result<Vec<_>>>()?;
         let events=self.conn.prepare("SELECT client,action,outcome,created_at FROM agent_events ORDER BY id DESC LIMIT 50")?.query_map([],|r|Ok(json!({
             "client":r.get::<_,String>(0)?,"action":r.get::<_,String>(1)?,"outcome":r.get::<_,String>(2)?,"at":r.get::<_,String>(3)?
         })))?.collect::<Result<Vec<_>>>()?;
         let jobs=self.conn.prepare("SELECT id,direction,state,updated_at,summary FROM agent_transfers ORDER BY updated_at DESC,rowid DESC LIMIT 30")?.query_map([],|r|Ok(json!({
             "id":r.get::<_,String>(0)?,"direction":r.get::<_,String>(1)?,"state":r.get::<_,String>(2)?,"updated_at":r.get::<_,i64>(3)?,"summary":parse_json(r.get(4)?)?
         })))?.collect::<Result<Vec<_>>>()?;
-        Ok(json!({"instance":self.instance_id()?,"clients":clients,"events":events,"jobs":jobs}))
+        Ok(
+            json!({"instance":self.instance_id()?,"pairing_supported":true,"clients":clients,"events":events,"jobs":jobs}),
+        )
     }
-    pub(crate) fn set_agent(&self, id: Option<String>, access: Access) -> Outcome {
-        let name = access.name.trim();
-        if name.is_empty()
-            || name.chars().count() > 60
-            || name.chars().any(char::is_control)
-            || access.permissions.is_empty()
-            || access.permissions.iter().any(|x| {
-                !matches!(
-                    x.as_str(),
-                    "read" | "write" | "replace" | "review" | "export" | "import"
-                )
-            })
-            || access.permissions.iter().any(|x| x == "replace")
-                && !access.permissions.iter().any(|x| x == "write")
-        {
-            return Err(Failure("invalid_access"));
+    pub(crate) fn invite_agent(&self, access: Access) -> Outcome {
+        let (name, permissions) = validate_access(&access)?;
+        let id = Uuid::new_v4().to_string();
+        let code = new_secret("dspair_");
+        let hash = format!("pair:{}", digest(code.as_bytes()));
+        let created_at: String = self.conn.query_row(
+            "INSERT INTO agent_clients (id,name,permissions,digest,created_at)
+             VALUES (?1,?2,?3,?4,CURRENT_TIMESTAMP) RETURNING created_at",
+            params![id, name, permissions, hash],
+            |r| r.get(0),
+        )?;
+        Ok(json!({"id": id, "code": code, "created_at": created_at}))
+    }
+
+    pub(crate) fn renew_invitation(&self, id: &str) -> Outcome {
+        let code = new_secret("dspair_");
+        let hash = format!("pair:{}", digest(code.as_bytes()));
+        let created_at: String = self
+            .conn
+            .query_row(
+                "UPDATE agent_clients SET digest=?2, created_at=CURRENT_TIMESTAMP
+             WHERE id=?1 AND digest GLOB 'pair:*' RETURNING created_at",
+                params![id, hash],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(Failure("conflict"))?;
+        Ok(json!({"id": id, "code": code, "created_at": created_at}))
+    }
+
+    pub(crate) fn pair_agent(&self, id: &str, hash: &str) -> Outcome {
+        let instance = self.instance_id()?;
+        let token = new_secret("dsmcp_");
+        // Consume the invitation atomically, independent of its creation date.
+        let changed = self.conn.execute(
+            "UPDATE agent_clients SET digest=?3 WHERE id=?1 AND digest=?2",
+            params![id, format!("pair:{hash}"), digest(token.as_bytes())],
+        )?;
+        if changed == 0 {
+            return Err(Failure("unauthorized"));
         }
-        let permissions = json!(access.permissions).to_string();
+        Ok(json!({"id":id,"token":token,"instance":instance}))
+    }
+
+    pub(crate) fn set_agent(&self, id: Option<String>, access: Access) -> Outcome {
+        let (name, permissions) = validate_access(&access)?;
         let rotating = id.is_some();
         let key = id.unwrap_or_else(|| Uuid::new_v4().to_string());
-        let token = format!(
-            "dsmcp_{}{}",
-            Uuid::new_v4().simple(),
-            Uuid::new_v4().simple()
-        );
+        let token = new_secret("dsmcp_");
         if rotating {
-            let changed=self.conn.execute("UPDATE agent_clients SET name=?2,permissions=?3,digest=COALESCE(?4,digest),used_at=CASE WHEN ?4 IS NULL THEN used_at END WHERE id=?1",
+            let changed=self.conn.execute("UPDATE agent_clients SET name=?2,permissions=?3,digest=COALESCE(?4,digest),used_at=CASE WHEN ?4 IS NULL THEN used_at END WHERE id=?1 AND digest NOT GLOB 'pair:*'",
                 params![key,name,permissions,access.rotate.then(||digest(token.as_bytes()))])?;
             if changed == 0 {
                 return Err(Failure("not_found"));
@@ -616,4 +682,41 @@ pub(crate) fn write_review(db: &mut Database, c: &Client, q: WriteReview) -> Out
             json!({"id":id,"version":version,"status":status,"url":format!("/reviews?reviewId={id}")}),
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pairing_has_no_time_limit_and_can_be_renewed() {
+        let db = Database::new_in_memory().unwrap();
+        let invitation = db
+            .invite_agent(Access {
+                name: "test".into(),
+                permissions: vec!["read".into()],
+                rotate: false,
+            })
+            .unwrap();
+        let id = invitation["id"].as_str().unwrap();
+        let hash = digest(invitation["code"].as_str().unwrap().as_bytes());
+        assert!(db.agent_client(&hash).unwrap().is_none());
+        assert!(invitation.get("expires_at").is_none());
+        let renewed = db.renew_invitation(id).unwrap();
+        let new_hash = digest(renewed["code"].as_str().unwrap().as_bytes());
+        assert!(db.pair_agent(id, &hash).is_err());
+        db.conn
+            .execute(
+                "UPDATE agent_clients SET created_at='2000-01-01 00:00:00'",
+                [],
+            )
+            .unwrap();
+        let dashboard = db.agent_dashboard().unwrap();
+        assert_eq!(dashboard["clients"][0]["pairing_pending"], true);
+        let token = db.pair_agent(id, &new_hash).unwrap();
+        let key = digest(token["token"].as_str().unwrap().as_bytes());
+        assert!(db.agent_client(&key).unwrap().is_some());
+        assert!(db.pair_agent(id, &new_hash).is_err());
+        assert!(db.renew_invitation(id).is_err());
+    }
 }

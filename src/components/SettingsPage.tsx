@@ -24,7 +24,7 @@ type Tab = typeof categories[number]["id"];
 type TabRequest = Tab | "export";
 const destinations: { tab: TabRequest; label: string; keywords: string; target?: string }[] = [
   { tab: "connect", label: "服务器地址与访问令牌", keywords: "连接 服务 token 网络 api", target: "server-url" },
-  { tab: "connect", label: "Agent 接入", keywords: "MCP Codex 授权 令牌 迁移", target: "settings-agent" },
+  { tab: "connect", label: "Agent 接入", keywords: "MCP Codex 授权 令牌 迁移 接入码 提示词 快速接入 Git 日报", target: "settings-agent" },
   { tab: "connect", label: "运行概览与诊断", keywords: "服务器 磁盘 数据库 完整性", target: "settings-runtime" },
   { tab: "appearance", label: "显示模式与强调色", keywords: "外观 深色 浅色 系统 颜色 主题" },
   { tab: "appearance", label: "简洁显示", keywords: "动画 装饰", target: "settings-simple" },
