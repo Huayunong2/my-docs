@@ -1,24 +1,31 @@
 use crate::db::{ArticleChanges, ArticleDraft, Database};
 use crate::helpers::run_blocking;
 use crate::models::{
-    Article, ArticleListResponse, ArticleSummary, CreateArticlePayload, ListQuery, SearchQuery,
-    TodayQuery, UpdateArticlePayload,
+    ArticleListResponse, ArticleSummary, CreateArticlePayload, ListQuery, SearchQuery, TodayQuery,
+    UpdateArticlePayload,
 };
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
 use std::sync::{Arc, Mutex};
 
+use serde_json::Value;
 type AppState = Arc<Mutex<Database>>;
 type HttpError = (StatusCode, String);
 
 pub(crate) async fn create_article(
     State(db): State<AppState>,
     Json(payload): Json<CreateArticlePayload>,
-) -> Result<Json<Article>, HttpError> {
+) -> Result<Json<Value>, HttpError> {
     run_blocking(move || {
         let mut db = db.lock().map_err(lock_error)?;
-        db.articles()
+        if let Some(expected) = payload.expected_revision {
+            if expected != "absent" || db.occupied(&payload.date).map_err(storage_error)? {
+                return Err((StatusCode::CONFLICT, "conflict".into()));
+            }
+        }
+        let a = db
+            .articles()
             .save(ArticleDraft {
                 date: payload.date,
                 title: payload.title,
@@ -27,8 +34,8 @@ pub(crate) async fn create_article(
                 tags: payload.tags.unwrap_or_default(),
                 spaces: payload.spaces.unwrap_or_default(),
             })
-            .map(Json)
-            .map_err(storage_error)
+            .map_err(storage_error)?;
+        db.article_value(&a).map(Json).map_err(storage_error)
     })
     .await
 }
@@ -37,10 +44,24 @@ pub(crate) async fn update_article(
     State(db): State<AppState>,
     Path(id): Path<String>,
     Json(payload): Json<UpdateArticlePayload>,
-) -> Result<Json<Article>, HttpError> {
+) -> Result<Json<Value>, HttpError> {
     run_blocking(move || {
         let mut db = db.lock().map_err(lock_error)?;
-        db.articles()
+        if let Some(expected) = payload.expected_revision {
+            if db
+                .articles()
+                .find_by_id(&id)
+                .map_err(storage_error)?
+                .as_ref()
+                .map(crate::db::agent::revision)
+                .as_ref()
+                != Some(&expected)
+            {
+                return Err((StatusCode::CONFLICT, "conflict".into()));
+            }
+        }
+        let a = db
+            .articles()
             .update(
                 &id,
                 ArticleChanges {
@@ -52,8 +73,8 @@ pub(crate) async fn update_article(
                 },
             )
             .map_err(storage_error)?
-            .map(Json)
-            .ok_or_else(|| (StatusCode::NOT_FOUND, "Not found".into()))
+            .ok_or_else(|| (StatusCode::NOT_FOUND, "Not found".into()))?;
+        db.article_value(&a).map(Json).map_err(storage_error)
     })
     .await
 }
@@ -91,14 +112,15 @@ pub(crate) async fn restore_article(
 pub(crate) async fn get_article(
     State(db): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<Article>, HttpError> {
+) -> Result<Json<Value>, HttpError> {
     run_blocking(move || {
         let mut db = db.lock().map_err(lock_error)?;
-        db.articles()
+        let a = db
+            .articles()
             .find_by_id(&id)
             .map_err(storage_error)?
-            .map(Json)
-            .ok_or_else(|| (StatusCode::NOT_FOUND, "Not found".into()))
+            .ok_or_else(|| (StatusCode::NOT_FOUND, "Not found".into()))?;
+        db.article_value(&a).map(Json).map_err(storage_error)
     })
     .await
 }
@@ -106,13 +128,26 @@ pub(crate) async fn get_article(
 pub(crate) async fn get_today_article(
     State(db): State<AppState>,
     Query(query): Query<TodayQuery>,
-) -> Result<Json<Option<Article>>, HttpError> {
+) -> Result<Response, HttpError> {
     run_blocking(move || {
         let mut db = db.lock().map_err(lock_error)?;
-        db.articles()
+        let a = db
+            .articles()
             .find_by_date(&query.date)
-            .map(Json)
-            .map_err(storage_error)
+            .map_err(storage_error)?;
+        let value = a
+            .as_ref()
+            .map(|a| db.article_value(a))
+            .transpose()
+            .map_err(storage_error)?;
+        let rev = value
+            .as_ref()
+            .and_then(|v| v["revision"].as_str())
+            .unwrap_or("absent");
+        if query.known.as_deref() == Some(rev) {
+            return Ok(StatusCode::NO_CONTENT.into_response());
+        }
+        Ok(Json(value).into_response())
     })
     .await
 }

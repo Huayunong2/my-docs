@@ -3,13 +3,13 @@ import { Link } from "@tanstack/react-router";
 import { ArrowRight, RefreshCw } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../../lib/api";
+import { dueStatsQuery } from "../../lib/reviewQueries";
 import { Button } from "../ui/button";
 import { InlineError, LoadingState } from "../ui/Feedback";
 import { Field } from "../ui/reading-surface";
 import { Card, PrimaryBtn, SecondaryBtn, SectionTitle, StatusBox } from "./shared";
 
 const defaults = { newCards: "20", batchSize: "20" };
-const previewKey = ["reviewDuePreview"];
 
 export default function ReviewSettingsPanel({ onDirtyChange }: { onDirtyChange?: (dirty: boolean) => void }) {
   const queryClient = useQueryClient();
@@ -18,11 +18,7 @@ export default function ReviewSettingsPanel({ onDirtyChange }: { onDirtyChange?:
     queryFn: api.getReviewSettings,
     staleTime: 5 * 60_000,
   });
-  const preview = useQuery({
-    queryKey: previewKey,
-    queryFn: () => api.getDueReviewCards(1),
-    staleTime: 60_000,
-  });
+  const preview = useQuery(dueStatsQuery());
   const [draft, setDraft] = useState<typeof defaults | null>(null);
   const [error, setError] = useState<{ field: keyof typeof defaults; message: string } | null>(null);
   const saved = settings.data
@@ -35,8 +31,7 @@ export default function ReviewSettingsPanel({ onDirtyChange }: { onDirtyChange?:
     mutationFn: api.updateReviewSettings,
     onSuccess: (next) => {
       queryClient.setQueryData(api.reviewQueryKeys.settings, next);
-      void queryClient.invalidateQueries({ queryKey: ["dueCount"] });
-      void queryClient.invalidateQueries({ queryKey: previewKey });
+      void queryClient.invalidateQueries({ queryKey: api.reviewQueryKeys.due });
       setDraft(null);
     },
   });
@@ -67,7 +62,7 @@ export default function ReviewSettingsPanel({ onDirtyChange }: { onDirtyChange?:
     mutation.mutate({ new_cards_per_day: newLimit, session_limit: batchLimit });
   };
 
-  const stats = preview.data?.stats;
+  const stats = preview.data;
 
   return (
     <div className="settings-panel-stack">

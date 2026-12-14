@@ -3,13 +3,12 @@ import { useBlocker } from "@tanstack/react-router";
 import { Brain, ChevronRight, DatabaseBackup, Palette, Plug, Search, Sparkles, X } from "lucide-react";
 import { readLocalStorage, readSessionStorage, removeSessionStorage, writeLocalStorage } from "../lib/storage";
 import { useMobileLayout } from "../lib/useMobileLayout";
-import AIPanel from "./settings/AIPanel";
+import { useQuery } from "@tanstack/react-query";
 import AppearancePanel from "./settings/AppearancePanel";
 import ConnectionPanel from "./settings/ConnectionPanel";
-import DataSafetyPanel from "./settings/DataSafetyPanel";
 import ReviewSettingsPanel from "./settings/ReviewSettingsPanel";
 import { IconButton } from "./ui/button";
-import { useConfirmDialog } from "./ui/Feedback";
+import { InlineError, LoadingState, useConfirmDialog } from "./ui/Feedback";
 import { Input } from "./ui/reading-surface";
 import "./settings/settings.css";
 
@@ -25,6 +24,7 @@ type Tab = typeof categories[number]["id"];
 type TabRequest = Tab | "export";
 const destinations: { tab: TabRequest; label: string; keywords: string; target?: string }[] = [
   { tab: "connect", label: "服务器地址与访问令牌", keywords: "连接 服务 token 网络 api", target: "server-url" },
+  { tab: "connect", label: "Agent 接入", keywords: "MCP Codex 授权 令牌 迁移", target: "settings-agent" },
   { tab: "connect", label: "运行概览与诊断", keywords: "服务器 磁盘 数据库 完整性", target: "settings-runtime" },
   { tab: "appearance", label: "显示模式与强调色", keywords: "外观 深色 浅色 系统 颜色 主题" },
   { tab: "appearance", label: "简洁显示", keywords: "动画 装饰", target: "settings-simple" },
@@ -63,8 +63,20 @@ export default function SettingsPage({
   );
   const tab = resolveTab(requestedTab) ?? fallbackTab;
   const category = categories.find(({ id }) => id === tab)!;
-  const [search, setSearch] = useState("");
-  const searchRef = useRef<HTMLInputElement>(null);
+  const ai = useQuery({
+    queryKey: ["settingsModule", "ai"],
+    queryFn: () => import("./settings/AIPanel"),
+    enabled: tab === "ai",
+    staleTime: Infinity,
+  });
+  const data = useQuery({
+    queryKey: ["settingsModule", "data"],
+    queryFn: () => import("./settings/DataSafetyPanel"),
+    enabled: tab === "data",
+    staleTime: Infinity,
+  });
+  const AIPanel = ai.data?.default;
+  const DataSafetyPanel = data.data?.default;
   const pageRef = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const previousTab = useRef(tab);
@@ -100,31 +112,21 @@ export default function SettingsPage({
     });
   }, []);
 
-  const query = search.trim().toLowerCase();
-  const matched = destinations.filter(({ tab, label, keywords }) => {
-    const name = categories.find(item => item.id === resolveTab(tab))?.label;
-    return query.split(/\s+/).every(word => `${name} ${label} ${keywords}`.toLowerCase().includes(word));
-  });
-
-  const selectCategory = (next: TabRequest) => {
-    setSearch("");
+  const selectCategory = (next: TabRequest, target: typeof destinations[number] | null = null) => {
+    setJump(target);
     if (next !== tab || (tab === "data" && requestedTab === "export")) onTabChange(next);
-  };
-
-  const openResult = (item: typeof destinations[number]) => {
-    setJump(item);
-    selectCategory(item.tab);
   };
 
   useLayoutEffect(() => {
     if (!jump || resolveTab(jump.tab) !== tab ||
         (tab === "data" && (jump.tab === "export") !== (requestedTab === "export"))) return;
+    if (jump.target && ((tab === "ai" && !AIPanel) || (tab === "data" && !DataSafetyPanel))) return;
     const target = (jump.target && document.getElementById(jump.target)) || headingRef.current;
     if (target instanceof HTMLDetailsElement) target.open = true;
     target?.focus({ preventScroll: true });
     target?.scrollIntoView({ block: "center" });
     setJump(null);
-  }, [jump, requestedTab, tab]);
+  }, [jump, requestedTab, tab, AIPanel, DataSafetyPanel]);
 
   const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, current: Tab) => {
     const index = categories.findIndex(({ id }) => id === current);
@@ -176,40 +178,7 @@ export default function SettingsPage({
       <div className="st-frame">
         <header className="st-top">
           <h1>设置</h1>
-          <div className="st-finder" onBlur={event => {
-            if (!event.currentTarget.contains(event.relatedTarget)) setSearch("");
-          }} onKeyDown={event => {
-            if (event.nativeEvent.isComposing || !query) return;
-            if (event.key === "Escape") { setSearch(""); searchRef.current?.focus(); return; }
-            if (event.key === "Enter" && event.target === searchRef.current && matched.length) {
-              event.preventDefault();
-              openResult(matched[0]);
-            }
-            if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-            event.preventDefault();
-            const options = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("input, .st-search-results button"));
-            const index = options.indexOf(event.target as HTMLElement);
-            options[(index + (event.key === "ArrowDown" ? 1 : -1) + options.length) % options.length].focus();
-          }}>
-            <div className="st-search">
-              <Search size={17} aria-hidden="true" />
-              <Input ref={searchRef} type="search" value={search} onChange={event => setSearch(event.target.value)}
-                placeholder="搜索设置" aria-label="搜索设置" />
-              {search && <IconButton label="清除设置搜索" variant="ghost" onClick={() => {
-                setSearch(""); searchRef.current?.focus();
-              }}><X size={16}/></IconButton>}
-            </div>
-            {query && (
-              <div className="st-search-results">
-                <p role="status">{matched.length ? `${matched.length} 项设置` : "没找到，试试“主题”或“导出”"}</p>
-                {matched.map(item => (
-                  <button key={item.label} type="button" onMouseDown={event => event.preventDefault()} onClick={() => openResult(item)}>
-                    {item.label}<ChevronRight size={15}/>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
+          <SettingsSearch onSelect={item => selectCategory(item.tab, item)} />
         </header>
         <div className="st-nav-tabs" role="tablist" aria-label="设置分类">
           {categories.map(({ id, label, short, icon: Icon }) => (
@@ -245,17 +214,74 @@ export default function SettingsPage({
               {panel("connect", <ConnectionPanel onConnectionSaved={onConnectionSaved} onDirtyChange={dirty => markDirty("connect", dirty)} />)}
               {panel("appearance", <AppearancePanel {...appearance} />)}
               {panel("review", <ReviewSettingsPanel onDirtyChange={dirty => markDirty("review", dirty)} />)}
-              {panel("ai", <AIPanel onDirtyChange={dirty => markDirty("ai", dirty)} />)}
-              {panel("data", <DataSafetyPanel
+              {panel("ai", AIPanel ? <AIPanel onDirtyChange={dirty => markDirty("ai", dirty)} />
+                : ai.isError ? <InlineError message="无法打开 AI 配置。" onRetry={() => void ai.refetch()} retrying={ai.isFetching} />
+                : <LoadingState label="正在打开 AI 配置…" rows={2} />)}
+              {panel("data", DataSafetyPanel ? <DataSafetyPanel
                 view={requestedTab === "export" ? "transfer" : "backup"}
                 onViewChange={view => onTabChange(view === "transfer" ? "export" : "data")}
                 onDirtyChange={dirty => markDirty("data", dirty)}
-              />)}
+              /> : data.isError ? <InlineError message="无法打开备份与迁移。" onRetry={() => void data.refetch()} retrying={data.isFetching} />
+                : <LoadingState label="正在打开备份与迁移…" rows={2} />)}
             </div>
           </section>
         </div>
       </div>
       {dialog}
+    </div>
+  );
+}
+
+function SettingsSearch({ onSelect }: { onSelect: (item: typeof destinations[number]) => void }) {
+  const [search, setSearch] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
+  const openResult = (item: typeof destinations[number]) => {
+    setSearch("");
+    onSelect(item);
+  };
+  const query = search.trim().toLowerCase();
+  const matched = destinations.filter(({ tab, label, keywords }) => {
+    const name = categories.find(item => item.id === resolveTab(tab))?.label;
+    return query.split(/\s+/).every(word => `${name} ${label} ${keywords}`.toLowerCase().includes(word));
+  });
+
+  return (
+    <div className="st-finder" onBlur={event => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setSearch("");
+    }} onKeyDown={event => {
+      if (event.nativeEvent.isComposing || !query) return;
+      if (event.key === "Escape") { setSearch(""); searchRef.current?.focus(); return; }
+      if (event.key === "Enter" && event.target === searchRef.current && matched.length) {
+        event.preventDefault();
+        openResult(matched[0]);
+      }
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+      event.preventDefault();
+      const options = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("input, .st-search-results button"));
+      const index = options.indexOf(event.target as HTMLElement);
+      options[(index + (event.key === "ArrowDown" ? 1 : -1) + options.length) % options.length].focus();
+    }}>
+      <div className="st-search">
+        <Search size={17} aria-hidden="true" />
+        <Input ref={searchRef} type="search" value={search} onChange={event => setSearch(event.target.value)}
+          placeholder="搜索设置" aria-label="搜索设置" enterKeyHint="search"
+          aria-controls={query ? "settings-destinations" : undefined} />
+        {search && <IconButton label="清除设置搜索" variant="ghost" onClick={() => {
+          setSearch(""); searchRef.current?.focus();
+        }}><X size={16}/></IconButton>}
+      </div>
+      {query && (
+        <div className="st-search-results" id="settings-destinations">
+          <p role="status">{matched.length ? `${matched.length} 项设置` : "没找到，试试“主题”或“导出”"}</p>
+          {matched.map(item => (
+            <button key={item.label} type="button" onMouseDown={event => event.preventDefault()} onClick={() => openResult(item)}>
+              <span>{item.label}</span>
+              <small>{categories.find(category => category.id === resolveTab(item.tab))?.label}</small>
+              <ChevronRight size={15} aria-hidden="true" />
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

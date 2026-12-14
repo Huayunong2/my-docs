@@ -6,7 +6,6 @@ import {
   SlidersHorizontal,
   CalendarClock,
   CheckCircle2,
-  ExternalLink,
   Eye,
   Link2,
   PencilLine,
@@ -18,15 +17,19 @@ import {
   ChevronDown,
 } from "lucide-react";
 import * as api from "../lib/api";
+import { dueStatsQuery } from "../lib/reviewQueries";
 import type { KnowledgeCard, ReviewCard, ReviewGrade } from "../lib/api";
 import { cardTypeLabels } from "../lib/cardLabels";
 import type { Page } from "../App";
-import MarkdownContent from "./MarkdownContent";
+import DeferredMarkdown from "./workspace/DeferredMarkdown";
 import { InlineError, useConfirmDialog } from "./ui/Feedback";
 import { Button, IconButton } from "./ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
 import { Link } from "@tanstack/react-router";
 import { isKnowledgeShortcut } from "../lib/knowledgePresentation";
+import { declaredRelatedIds, changedRelatedIds } from "../lib/knowledgeMetadata";
+import RelatedKnowledgeField, { useRelatedKnowledgeLabels } from "./knowledge/RelatedKnowledgeField";
+import SourceButton from "./SourceButton";
 import { afterGrade, startWith } from "../lib/reviewQueue";
 import { toast } from "sonner";
 import ReviewOverview, { reviewItemTypeLabels } from "./reviews/ReviewOverview";
@@ -85,12 +88,12 @@ export default function ReviewPage({
   const [gradeError, setGradeError] = useState("");
   const [editError, setEditError] = useState("");
   const [editing, setEditing] = useState<KnowledgeCard | null>(null);
-  const [editLabelIndex, setEditLabelIndex] = useState<api.KnowledgeCardLabel[] | null>(null);
+  const [evidenceOpen, setEvidenceOpen] = useState(false);
   const [editorLoading, setEditorLoading] = useState(false);
   const [editTitle, setEditTitle] = useState("");
   const [editContent, setEditContent] = useState("");
   const [editTagsText, setEditTagsText] = useState("");
-  const [editRelatedText, setEditRelatedText] = useState("");
+  const [editRelatedIds, setEditRelatedIds] = useState<string[]>([]);
   const [savingEdit, setSavingEdit] = useState(false);
   const batchComplete = !!stats && cards.length === 0 && stats.due > 0 && batchSize > 0;
 
@@ -98,12 +101,18 @@ export default function ReviewPage({
   const editingTriggerRef = useRef<HTMLButtonElement | null>(null);
   const queryClient = useQueryClient();
   const editorLoadToken = useRef(0);
+  const queueRequest = useRef<AbortController | null>(null);
   const load = useCallback(async () => {
     const token = ++loadToken.current;
+    queueRequest.current?.abort();
+    const controller = new AbortController();
+    queueRequest.current = controller;
+    const { queryKey } = dueStatsQuery();
+    void queryClient.cancelQueries({ queryKey });
     setLoading(true);
     setError("");
     try {
-      const res = await api.getDueReviewCards();
+      const res = await api.getDueReviewCards(undefined, { signal: controller.signal });
       if (token !== loadToken.current) return;
       editorLoadToken.current += 1;
       setEditorLoading(false);
@@ -112,7 +121,7 @@ export default function ReviewPage({
       setBatchSize(res.cards.length);
       setSessionRatings(0);
       setPaused(false);
-      queryClient.setQueryData(["dueCount"], res.stats.due);
+      queryClient.setQueryData(queryKey, res.stats);
       setRevealed(false);
       setGradeError("");
     } catch (e) {
@@ -124,19 +133,13 @@ export default function ReviewPage({
 
   useEffect(() => {
     void load();
-    return () => { loadToken.current++; editorLoadToken.current++; };
+    return () => { loadToken.current++; editorLoadToken.current++; queueRequest.current?.abort(); };
   }, [load]);
 
   const current = cards[0] || null;
   const currentCardIdRef = useRef<string | null>(null);
   currentCardIdRef.current = current?.knowledge_card_id || null;
-  const currentRelatedIds = current?.related_ids || [];
-  const relatedLabelsQuery = useQuery({
-    queryKey: api.knowledgeQueryKeys.labels(currentRelatedIds),
-    queryFn: ({ signal }) => api.getKnowledgeCardLabels(currentRelatedIds, { signal }),
-    enabled: Boolean(current && revealed && currentRelatedIds.length),
-    staleTime: 5 * 60_000,
-  });
+  const relatedLabelsQuery = useRelatedKnowledgeLabels(current?.related_ids ?? [], revealed && evidenceOpen);
 
   const gradePreviewQuery = useQuery({
     queryKey: api.reviewQueryKeys.preview(current?.id || ""),
@@ -174,7 +177,6 @@ export default function ReviewPage({
       try {
         const updated = await api.gradeReviewCard(current.id, value);
         setSessionRatings((count) => count + 1);
-        void queryClient.invalidateQueries({ queryKey: ["dueCount"] });
         setShowHint(false);
         void queryClient.invalidateQueries({
           queryKey: api.reviewQueryKeys.preview(current.id),
@@ -183,6 +185,8 @@ export default function ReviewPage({
         const next = afterGrade(cards, stats, value, updated);
         setCards(next.cards);
         setStats(next.stats);
+        queryClient.setQueryData(dueStatsQuery().queryKey, next.stats);
+        void queryClient.invalidateQueries({ queryKey: ["reviewOverviewStats"] });
         setRevealed(false);
         if (value === "again") {
           toast.success("已移到本轮末尾，今天再练一次", { position: "top-center", duration: 1600 });
@@ -213,7 +217,7 @@ export default function ReviewPage({
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (
-        !isKnowledgeShortcut(e) ||
+        e.defaultPrevented || !isKnowledgeShortcut(e) ||
         e.repeat ||
         editing ||
         grading ||
@@ -248,6 +252,7 @@ export default function ReviewPage({
   }, [current, grade, loading, revealed, sessionStarted, editing, grading]);
 
   useEffect(() => {
+    if (!revealed) setEvidenceOpen(false);
     if (sessionStarted && current && !loading && !revealed) {
       setShowHint(false);
       studyRef.current?.scrollTo({ top: 0 });
@@ -275,16 +280,6 @@ export default function ReviewPage({
     }
   }, [sessionStarted]);
 
-  const openSource = () => {
-    if (!current) return;
-    if (current.source_review_id) {
-      onNavigate("reviews");
-      return;
-    }
-    const date = current.source_date;
-    if (date) onEditDate(date);
-  };
-
   const relatedCards = relatedLabelsQuery.data || [];
 
   const openEdit = (event?: React.MouseEvent<HTMLButtonElement>) => {
@@ -293,29 +288,18 @@ export default function ReviewPage({
     const cardId = current.knowledge_card_id;
     const requestId = ++editorLoadToken.current;
     setEditorLoading(true);
-    void Promise.all([
-      api.getKnowledgeCard(cardId),
-      api.getKnowledgeCardLabels(),
-    ])
-      .then(([card, labels]) => {
+    void api.getKnowledgeCard(cardId)
+      .then(card => {
         if (
           requestId !== editorLoadToken.current ||
           currentCardIdRef.current !== cardId
         ) return;
         setEditError("");
-        setEditLabelIndex(labels);
         setEditing(card);
         setEditTitle(card.title);
         setEditContent(card.content);
         setEditTagsText(card.tags.join(", "));
-        setEditRelatedText(
-          ((card.declared_related_ids?.length
-            ? card.declared_related_ids
-            : card.related_ids) || [])
-            .map((id) => labels.find((item) => item.id === id)?.title || "")
-            .filter(Boolean)
-            .join(", "),
-        );
+        setEditRelatedIds(declaredRelatedIds(card));
       })
       .catch((error) => {
         if (
@@ -330,23 +314,8 @@ export default function ReviewPage({
       });
   };
 
-  const resolveRelatedIds = (text: string): string[] => {
-    const titles = text
-      .split(",")
-      .map((title) => title.trim())
-      .filter(Boolean);
-    const ids: string[] = [];
-    for (const title of titles) {
-      const matched = editLabelIndex?.find(
-        (card) => card.id !== editing?.id && card.title === title,
-      );
-      if (matched && !ids.includes(matched.id)) ids.push(matched.id);
-    }
-    return ids;
-  };
-
   const saveEdit = async () => {
-    if (!editing) return;
+    if (!editing || savingEdit) return;
     setSavingEdit(true);
     setEditError("");
     try {
@@ -357,10 +326,13 @@ export default function ReviewPage({
           .split(",")
           .map((tag) => tag.trim())
           .filter(Boolean),
-        related_ids: resolveRelatedIds(editRelatedText),
+        related_ids: changedRelatedIds(editing, editRelatedIds),
       });
       setEditing(null);
-      setEditLabelIndex(null);
+      for (const queryKey of [api.knowledgeQueryKeys.cardsRoot, api.knowledgeQueryKeys.labelsRoot,
+        api.knowledgeQueryKeys.tags, api.knowledgeQueryKeys.summaryRoot, ["knowledgeSearch"]]) {
+        void queryClient.invalidateQueries({ queryKey });
+      }
       // 编辑知识正文可能让当前复习题变为 stale；重新取队列，避免继续操作已失效的投影。
       await load();
       toast.success("知识条目已更新");
@@ -390,15 +362,7 @@ export default function ReviewPage({
       editTitle !== editing.title ||
       editContent !== editing.content ||
       editTagsText !== editing.tags.join(", ") ||
-      editRelatedText !==
-        (
-          (editing.declared_related_ids?.length
-            ? editing.declared_related_ids
-            : editing.related_ids) || []
-        )
-          .map((id) => editLabelIndex?.find((card) => card.id === id)?.title || "")
-          .filter(Boolean)
-          .join(", ");
+      changedRelatedIds(editing, editRelatedIds) !== undefined;
     if (changed) {
       discardLock.current = true;
       try {
@@ -413,13 +377,12 @@ export default function ReviewPage({
       }
     }
     setEditing(null);
-    setEditLabelIndex(null);
   };
 
   const studying = sessionStarted && current && !loading && !batchComplete;
   const overviewStats = useQuery({
     queryKey: ["reviewOverviewStats"],
-    queryFn: api.getReviewStats,
+    queryFn: ({ signal }) => api.getReviewStats({ signal }),
     enabled: Boolean(stats) && !studying && !loading,
     staleTime: 0,
     retry: false,
@@ -504,7 +467,7 @@ export default function ReviewPage({
                 </div>
                 <h2 className="rs-context-title">{current.title}</h2>
                 <div className="rs-prompt">
-                  <MarkdownContent content={current.prompt} />
+                  <DeferredMarkdown content={current.prompt} />
                 </div>
                 {current.hint && !revealed && (
                   <div className="rs-hint">
@@ -527,8 +490,8 @@ export default function ReviewPage({
                   <h3 id="review-answer-title" className="rs-answer-label" ref={answerRef} tabIndex={-1}>
                     <CheckCircle2 size={17} aria-hidden="true" /> 参考答案
                   </h3>
-                  <MarkdownContent content={current.answer} />
-                  <details className="rs-evidence">
+                  <DeferredMarkdown content={current.answer} />
+                  <details className="rs-evidence" onToggle={event => setEvidenceOpen(event.currentTarget.open)}>
                     <summary>
                       <Link2 size={16} aria-hidden="true" />
                       来源与关联知识
@@ -536,11 +499,9 @@ export default function ReviewPage({
                     </summary>
                     {current.source_excerpt && <blockquote>{current.source_excerpt}</blockquote>}
                     <div className="wb-inline-actions">
-                      {(current.source_date || current.source_review_id) && (
-                        <Button variant="ghost" onClick={openSource}>
-                          <ExternalLink size={15} aria-hidden="true" /> 查看来源
-                        </Button>
-                      )}
+                      <SourceButton returnLabel="返回复习" onEdit={onEditDate} onOpenReview={() => onNavigate("reviews")}
+                        source={{ article_id: current.source_article_id, review_id: current.source_review_id,
+                          date: current.source_date, excerpt: current.source_excerpt }} />
                       <Button variant="ghost" onClick={openEdit} loading={editorLoading}>
                         {!editorLoading && <PencilLine size={15} aria-hidden="true" />}
                         {editorLoading ? "读取中…" : "编辑知识条目"}
@@ -661,21 +622,27 @@ export default function ReviewPage({
               </Dialog.Description>
               <form noValidate onSubmit={(event) => {
                 event.preventDefault();
-                if (!savingEdit && editLabelIndex && editTitle.trim() && editContent.trim()) void saveEdit();
+                if (!savingEdit && editTitle.trim() && editContent.trim()) void saveEdit();
               }}>
                 <div className="rs-edit-fields">
                   {editError && <InlineError message={editError} />}
-                  <Field label="知识标题" value={editTitle} required onChange={(e) => setEditTitle(e.target.value)} />
+                  <Field disabled={savingEdit} label="知识标题" value={editTitle} required onChange={(e) => setEditTitle(e.target.value)} />
                   <label className="workbench-field">
                     <span>知识正文</span>
-                    <Textarea value={editContent} required onChange={(e) => setEditContent(e.target.value)} />
+                    <Textarea disabled={savingEdit} value={editContent} required onChange={(e) => setEditContent(e.target.value)} />
                   </label>
-                  <Field label="标签" placeholder="多个标签用逗号分隔" value={editTagsText} onChange={(e) => setEditTagsText(e.target.value)} />
-                  <Field label="关联知识条目" placeholder="多个标题用逗号分隔" value={editRelatedText} onChange={(e) => setEditRelatedText(e.target.value)} />
+                  <Field disabled={savingEdit} label="标签" placeholder="多个标签用逗号分隔" value={editTagsText} onChange={(e) => setEditTagsText(e.target.value)} />
+                  <RelatedKnowledgeField
+                    ids={editRelatedIds}
+                    incomingIds={(editing.related_ids ?? []).filter(id => !declaredRelatedIds(editing).includes(id))}
+                    onChange={setEditRelatedIds}
+                    exclude={editing.id}
+                    disabled={savingEdit}
+                  />
                 </div>
                 <footer>
                   <Button disabled={savingEdit} onClick={() => void closeEditor()}>取消</Button>
-                  <Button type="submit" variant="primary" loading={savingEdit} disabled={!editLabelIndex || !editTitle.trim() || !editContent.trim()}>
+                  <Button type="submit" variant="primary" loading={savingEdit} disabled={!editTitle.trim() || !editContent.trim()}>
                     {savingEdit ? "保存中…" : "保存"}
                   </Button>
                 </footer>

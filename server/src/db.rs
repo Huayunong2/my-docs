@@ -1,3 +1,6 @@
+pub(crate) mod agent;
+mod portable;
+pub(crate) mod transfers;
 pub(crate) mod workspace;
 #[cfg(test)]
 mod workspace_benchmark;
@@ -89,6 +92,14 @@ pub(crate) struct ArticleChanges {
 
 pub(crate) struct ArticlePersistence<'a> {
     conn: &'a mut Connection,
+}
+
+pub(crate) struct ArticleStatsRow {
+    pub(crate) id: String,
+    pub(crate) date: String,
+    pub(crate) title: String,
+    pub(crate) mood: String,
+    pub(crate) word_count: i64,
 }
 
 pub(crate) struct ExemptionPersistence<'a> {
@@ -227,6 +238,7 @@ impl From<rusqlite::Error> for ArchiveImportError {
 
 #[derive(Debug, Deserialize)]
 struct PortableArchiveInput {
+    workspace: Option<portable::Workspace>,
     version: u32,
     #[serde(default)]
     articles: Vec<PortableArticle>,
@@ -476,7 +488,6 @@ impl Database {
         Ok(Database { conn })
     }
 
-    #[cfg(test)]
     pub(crate) fn new_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         let db = Database { conn };
@@ -1726,19 +1737,30 @@ impl Database {
             )?;
             tx.commit()?;
         }
+        if current < 32 {
+            let tx = self.conn.unchecked_transaction()?;
+            tx.execute_batch(include_str!("db/agent.sql"))?;
+            tx.execute("INSERT INTO schema_version(version) VALUES(32)", [])?;
+            tx.commit()?;
+        }
         Ok(())
     }
 }
 
 impl ArticlePersistence<'_> {
     pub(crate) fn save(&mut self, draft: ArticleDraft) -> Result<Article> {
+        let tx = self.conn.transaction()?;
+        let article = Self::save_in(&tx, draft)?;
+        tx.commit()?;
+        Ok(article)
+    }
+    fn save_in(tx: &Transaction<'_>, draft: ArticleDraft) -> Result<Article> {
         let tags = normalize_tags(draft.tags);
         let spaces = normalize_space_names(draft.spaces);
         let tags_json = serde_json::to_string(&tags)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
         let word_count = draft.content.chars().filter(|c| !c.is_whitespace()).count() as i64;
         let now = Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
-        let tx = self.conn.transaction()?;
         let existing_id = tx
             .query_row(
                 "SELECT id FROM articles WHERE date=?1 LIMIT 1",
@@ -1755,14 +1777,12 @@ impl ArticlePersistence<'_> {
                updated_at=excluded.updated_at, deleted_at=''",
             params![id, draft.date, draft.title, draft.content, draft.mood, tags_json, word_count, now],
         )?;
-        sync_article_space_links(&tx, &id, &spaces, &now)?;
+        sync_article_space_links(tx, &id, &spaces, &now)?;
         tx.execute(
             "DELETE FROM day_exemptions WHERE date=?1",
             params![draft.date],
         )?;
-        tx.commit()?;
-        self.find_by_id(&id)?
-            .ok_or(rusqlite::Error::QueryReturnedNoRows)
+        Self::read(tx, &id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)
     }
 
     pub(crate) fn update(&mut self, id: &str, changes: ArticleChanges) -> Result<Option<Article>> {
@@ -1825,8 +1845,10 @@ impl ArticlePersistence<'_> {
     }
 
     pub(crate) fn find_by_id(&mut self, id: &str) -> Result<Option<Article>> {
-        let mut article = self
-            .conn
+        Self::read(self.conn, id)
+    }
+    fn read(conn: &Connection, id: &str) -> Result<Option<Article>> {
+        let mut article = conn
             .query_row(
                 "SELECT id, date, title, content, mood, tags, word_count, created_at, updated_at
                  FROM articles WHERE id=?1 AND deleted_at=''",
@@ -1835,7 +1857,7 @@ impl ArticlePersistence<'_> {
             )
             .optional()?;
         if let Some(article) = article.as_mut() {
-            resolve_article_spaces(self.conn, article)?;
+            resolve_article_spaces(conn, article)?;
         }
         Ok(article)
     }
@@ -1961,20 +1983,37 @@ impl ArticlePersistence<'_> {
     }
 
     pub(crate) fn search(&mut self, query: &str) -> Result<Vec<ArticleSummary>> {
-        let sanitized = query
-            .chars()
-            .filter(|character| {
-                character.is_alphanumeric()
-                    || character.is_whitespace()
-                    || matches!(character, '_' | '-')
-            })
-            .collect::<String>()
-            .trim()
-            .to_string();
-        if sanitized.is_empty() {
+        let terms: Vec<_> = query
+            .split_whitespace()
+            .filter(|term| term.chars().any(char::is_alphanumeric))
+            .collect();
+        if terms.is_empty() {
             return Ok(Vec::new());
         }
-        let mut statement = self.conn.prepare(
+        let first_term = terms[0];
+        // unicode61 treats an uninterrupted Chinese sentence as a single token,
+        // and strips punctuation such as the ++ in C++. Only literal searches
+        // use the date-ordered scan; full-text expressions use the FTS index.
+        let (predicate, value) = if terms.len() == 1
+            && (is_code_term(first_term)
+                || first_term.chars().any(is_cjk)
+                || first_term.contains(['%', '_']))
+        {
+            let escaped = first_term
+                .replace('!', "!!")
+                .replace('%', "!%")
+                .replace('_', "!_");
+            (
+                "(a.title LIKE ?1 ESCAPE '!' OR a.content LIKE ?1 ESCAPE '!')",
+                format!("%{escaped}%"),
+            )
+        } else {
+            (
+                "a.rowid IN (SELECT rowid FROM articles_fts WHERE articles_fts MATCH ?1)",
+                article_match_expression(&terms),
+            )
+        };
+        let mut statement = self.conn.prepare(&format!(
             "SELECT a.id, a.date, a.title, a.mood, a.tags, a.word_count, a.content,
                     COALESCE((
                         SELECT json_group_array(p.name)
@@ -1983,14 +2022,35 @@ impl ArticlePersistence<'_> {
                         WHERE aps.article_id=a.id
                         ORDER BY p.name COLLATE NOCASE ASC
                     ), '[]') AS spaces
-             FROM articles a INNER JOIN articles_fts fts ON a.rowid = fts.rowid
-             WHERE articles_fts MATCH ?1 AND a.deleted_at=''
-             ORDER BY a.date DESC, a.updated_at DESC, a.id DESC LIMIT 50",
-        )?;
+             FROM articles a WHERE a.deleted_at='' AND {predicate}
+             ORDER BY a.date DESC, a.updated_at DESC, a.id DESC LIMIT 50"
+        ))?;
         let rows = statement
-            .query_map(params![sanitized], row_to_article_summary)?
+            .query_map(params![value], |row| {
+                article_summary_with_preview(row, |content| {
+                    crate::helpers::search_preview(content, query.trim(), first_term)
+                })
+            })?
             .collect::<Result<Vec<_>>>()?;
         Ok(rows)
+    }
+
+    /// 记录概览与月历不需要读取正文和空间关系。
+    pub(crate) fn stats_between(&self, from: &str, to: &str) -> Result<Vec<ArticleStatsRow>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, date, title, mood, word_count FROM articles
+             WHERE date BETWEEN ?1 AND ?2 AND deleted_at='' ORDER BY date ASC, id ASC",
+        )?;
+        let rows = statement.query_map(params![from, to], |row| {
+            Ok(ArticleStatsRow {
+                id: row.get(0)?,
+                date: row.get(1)?,
+                title: row.get(2)?,
+                mood: row.get(3)?,
+                word_count: row.get(4)?,
+            })
+        })?;
+        rows.collect()
     }
 
     pub(crate) fn full_between(&mut self, from: &str, to: &str) -> Result<Vec<Article>> {
@@ -2001,9 +2061,7 @@ impl ArticlePersistence<'_> {
         let mut rows = statement
             .query_map(params![from, to], row_to_article)?
             .collect::<Result<Vec<_>>>()?;
-        for article in &mut rows {
-            resolve_article_spaces(self.conn, article)?;
-        }
+        resolve_article_spaces_many(self.conn, &mut rows)?;
         Ok(rows)
     }
 
@@ -2180,7 +2238,7 @@ impl PortableArchivePersistence<'_> {
             let mut statement = self.conn.prepare(
                 "SELECT id, kind, period_start, period_end, version, status, title, content,
                         source_article_ids, source_review_ids, model, generated_at, updated_at
-                 FROM reviews ORDER BY period_start ASC, version ASC",
+                 FROM reviews ORDER BY period_start ASC, version ASC,id",
             )?;
             let rows = statement
                 .query_map([], |row| {
@@ -2213,7 +2271,7 @@ impl PortableArchivePersistence<'_> {
                         review_state, review_interval_days, review_ease, review_count,
                         last_reviewed_at, next_review_at, usage_count, last_used_at,
                         related_ids, first_reviewed_at, projects, deleted_at
-                 FROM knowledge_cards ORDER BY updated_at ASC",
+                 FROM knowledge_cards ORDER BY updated_at ASC,id",
             )?;
             let rows = statement
                 .query_map([], |row| {
@@ -2307,7 +2365,9 @@ impl PortableArchivePersistence<'_> {
             rows
         };
         let knowledge_sources = {
-            let mut stmt=self.conn.prepare("SELECT card_id,article_id,review_id,date,excerpt FROM knowledge_sources ORDER BY card_id,rowid")?;
+            let mut stmt=self.conn.prepare("SELECT card_id,article_id,review_id,date,excerpt FROM knowledge_sources
+                 UNION SELECT id,source_article_id,source_review_id,source_date,source_excerpt FROM knowledge_cards WHERE trim(source_excerpt)!=''
+                 ORDER BY 1,2,3,4,5")?;
             let rows = stmt
                 .query_map([], |r| {
                     Ok(PortableSource {
@@ -2343,7 +2403,8 @@ impl PortableArchivePersistence<'_> {
             rows
         };
         Ok(serde_json::json!({
-            "version": 4,
+            "version": 5,
+            "workspace":portable::Workspace::read(self.conn)?,
             "articles": articles,
             "reviews": reviews,
             "knowledge_cards": knowledge_cards,
@@ -2358,6 +2419,13 @@ impl PortableArchivePersistence<'_> {
     pub(crate) fn import_json(
         &mut self,
         value: Value,
+    ) -> std::result::Result<ArchiveImportReport, ArchiveImportError> {
+        self.import_json_mode(value, false)
+    }
+    pub(crate) fn import_json_mode(
+        &mut self,
+        value: Value,
+        replace: bool,
     ) -> std::result::Result<ArchiveImportReport, ArchiveImportError> {
         if value.get("personal_profile").is_some() || value.get("planning").is_some() {
             return Err(ArchiveImportError::Invalid(
@@ -2384,6 +2452,13 @@ impl PortableArchivePersistence<'_> {
         };
         let legacy_archive_without_review_items = archive.version < 3;
         let tx = self.conn.transaction()?;
+        if replace {
+            portable::clear(&tx)?
+        }
+        let fresh=replace||tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM articles UNION ALL SELECT 1 FROM knowledge_cards UNION ALL SELECT 1 FROM reviews UNION ALL SELECT 1 FROM day_exemptions UNION ALL SELECT 1 FROM knowledge_projects UNION ALL SELECT 1 FROM review_log)",[],|r|r.get::<_,bool>(0))?;
+        if let Some(w) = &archive.workspace {
+            w.init_spaces(&tx)?;
+        }
 
         let now = Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
         // 同一工作区可能已经有同日期记录。保留目标记录的 ID，避免替换文章时
@@ -2698,6 +2773,9 @@ impl PortableArchivePersistence<'_> {
             let e = item.event;
             tx.execute("INSERT INTO knowledge_reuse(id,card_id,used_at,project,problem,deleted_at) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(id) DO UPDATE SET project=excluded.project,problem=excluded.problem,deleted_at=CASE WHEN knowledge_reuse.deleted_at!='' THEN knowledge_reuse.deleted_at ELSE excluded.deleted_at END WHERE knowledge_reuse.card_id=excluded.card_id",params![e.id,e.card_id,e.used_at,e.project,e.problem,item.deleted_at])?;
         }
+        if let Some(w) = archive.workspace {
+            w.apply(&tx, &article_id_map, fresh)?;
+        }
         tx.commit()?;
         Ok(report)
     }
@@ -2868,11 +2946,17 @@ impl ReviewPersistence<'_> {
     }
 
     pub(crate) fn save(&mut self, draft: ReviewDraft) -> Result<Review> {
+        let transaction = self.conn.transaction()?;
+        let (id, _) = Self::save_in(&transaction, draft)?;
+        transaction.commit()?;
+        self.find(&id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)
+    }
+
+    fn save_in(transaction: &Transaction<'_>, draft: ReviewDraft) -> Result<(String, i64)> {
         let id = Uuid::new_v4().to_string();
         let now = Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
         let article_ids = serialize_string_vec(&draft.source_article_ids)?;
         let review_ids = serialize_string_vec(&draft.source_review_ids)?;
-        let transaction = self.conn.transaction()?;
         let version = transaction.query_row(
             "SELECT COALESCE(MAX(version), 0) + 1 FROM reviews WHERE kind=?1 AND period_start=?2 AND period_end=?3",
             params![draft.kind, draft.period_start, draft.period_end],
@@ -2884,10 +2968,8 @@ impl ReviewPersistence<'_> {
             params![id, draft.kind, draft.period_start, draft.period_end, version, draft.title,
                 draft.content, article_ids, review_ids, draft.model, now],
         )?;
-        transaction.commit()?;
-        self.find(&id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)
+        Ok((id, version))
     }
-
     pub(crate) fn update(
         &mut self,
         id: &str,
@@ -2931,6 +3013,21 @@ impl KnowledgePersistence<'_> {
             .collect::<Result<Vec<_>>>()?;
         self.resolve_related_ids(&mut cards)?;
         Ok(cards)
+    }
+
+    /// 仅统计有效条目的标签，不加载正文、复习状态或关联图。
+    pub(crate) fn tag_counts(&self) -> Result<BTreeMap<String, i64>> {
+        let mut counts = BTreeMap::new();
+        let mut statement = self
+            .conn
+            .prepare("SELECT tags FROM knowledge_cards WHERE deleted_at='' AND tags!='[]'")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            for tag in parse_json_vec(&row.get::<_, String>(0)?)? {
+                *counts.entry(tag).or_default() += 1;
+            }
+        }
+        Ok(counts)
     }
 
     pub(crate) fn labels(&mut self, ids: Option<&[String]>) -> Result<Vec<KnowledgeCardLabel>> {
@@ -3193,28 +3290,25 @@ impl KnowledgePersistence<'_> {
         )? > 0)
     }
 
-    fn review_card_from_item(&mut self, item: ReviewItem) -> Result<Option<ReviewCard>> {
-        let Some(card) = self.find(&item.knowledge_card_id)? else {
-            return Ok(None);
-        };
-        Ok(Some(ReviewCard {
+    fn review_card(item: ReviewItem, card: &KnowledgeCard) -> ReviewCard {
+        ReviewCard {
             id: item.id,
-            knowledge_card_id: card.id,
+            knowledge_card_id: card.id.clone(),
             item_type: item.item_type,
             item_status: item.status,
             prompt: item.prompt,
             answer: item.answer,
             hint: item.hint,
-            title: card.title,
-            card_type: card.card_type,
-            card_status: card.status,
-            tags: card.tags,
-            source_article_id: card.source_article_id,
-            source_review_id: card.source_review_id,
-            source_date: card.source_date,
-            source_excerpt: card.source_excerpt,
-            related_ids: card.related_ids,
-            projects: card.projects,
+            title: card.title.clone(),
+            card_type: card.card_type.clone(),
+            card_status: card.status.clone(),
+            tags: card.tags.clone(),
+            source_article_id: card.source_article_id.clone(),
+            source_review_id: card.source_review_id.clone(),
+            source_date: card.source_date.clone(),
+            source_excerpt: card.source_excerpt.clone(),
+            related_ids: card.related_ids.clone(),
+            projects: card.projects.clone(),
             created_at: item.created_at,
             updated_at: item.updated_at,
             review_state: item.review_state,
@@ -3224,7 +3318,7 @@ impl KnowledgePersistence<'_> {
             last_reviewed_at: item.last_reviewed_at,
             next_review_at: item.next_review_at,
             first_reviewed_at: item.first_reviewed_at,
-        }))
+        }
     }
 
     pub(crate) fn summary_for_project(
@@ -3245,7 +3339,7 @@ impl KnowledgePersistence<'_> {
             values.push(SqlValue::Text(project.to_string()));
         }
         let where_clause = conditions.join(" AND ");
-        let mut summary = self.conn.query_row(
+        self.conn.query_row(
             &format!(
                 "SELECT COUNT(*),
                         COALESCE(SUM(CASE WHEN (trim(c.source_excerpt)='' OR (
@@ -3255,7 +3349,10 @@ impl KnowledgePersistence<'_> {
                             SELECT 1 FROM knowledge_card_projects AS cp WHERE cp.card_id=c.id
                         ) THEN 1 ELSE 0 END), 0),
                         COALESCE(SUM(CASE WHEN trim(c.tags)='' OR c.tags='[]' OR c.tags='null' THEN 1 ELSE 0 END), 0),
-                        COALESCE(SUM(CASE WHEN c.content_chars < 24 THEN 1 ELSE 0 END), 0)
+                        COALESCE(SUM(CASE WHEN c.content_chars < 24 THEN 1 ELSE 0 END), 0),
+                        COUNT(*) FILTER (WHERE c.status='draft'),
+                        COUNT(*) FILTER (WHERE c.status='confirmed'),
+                        COUNT(*) FILTER (WHERE c.status='outdated')
                  FROM knowledge_cards AS c WHERE {where_clause}"
             ),
             params_from_iter(values.iter()),
@@ -3266,27 +3363,12 @@ impl KnowledgePersistence<'_> {
                     missing_project: row.get(2)?,
                     missing_tags: row.get(3)?,
                     short_content: row.get(4)?,
-                    ..KnowledgeSummary::default()
+                    draft: row.get(5)?,
+                    confirmed: row.get(6)?,
+                    outdated: row.get(7)?,
                 })
             },
-        )?;
-        let mut statement = self.conn.prepare(&format!(
-            "SELECT c.status, COUNT(*) FROM knowledge_cards AS c
-             WHERE {where_clause} GROUP BY c.status"
-        ))?;
-        let rows = statement.query_map(params_from_iter(values.iter()), |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-        })?;
-        for row in rows {
-            let (status, count) = row?;
-            match status.as_str() {
-                "draft" => summary.draft = count,
-                "confirmed" => summary.confirmed = count,
-                "outdated" => summary.outdated = count,
-                _ => {}
-            }
-        }
-        Ok(summary)
+        )
     }
 
     pub(crate) fn list_projects(&mut self) -> Result<Vec<KnowledgeProject>> {
@@ -3381,15 +3463,20 @@ impl KnowledgePersistence<'_> {
 
         let query = query.replace('\0', " ").trim().to_string();
         if !query.is_empty() {
-            let fts_query = format!("\"{}\"", query.replace('"', "\"\""));
             let like_query = format!("%{query}%");
-            let substring_index = query.chars().count() >= 3 && !query.contains(['%', '_']);
-            conditions.push(if substring_index {
-                "(c.rowid IN (SELECT rowid FROM knowledge_cards_fts WHERE knowledge_cards_fts MATCH ?) OR (c.rowid IN (SELECT rowid FROM knowledge_substrings WHERE knowledge_substrings MATCH ?) AND (c.title LIKE ? OR c.content LIKE ? OR c.tags LIKE ? OR c.source_excerpt LIKE ?)))".into()
-            } else {
-                "(c.rowid IN (SELECT rowid FROM knowledge_cards_fts WHERE knowledge_cards_fts MATCH ?) OR c.title LIKE ? OR c.content LIKE ? OR c.tags LIKE ? OR c.source_excerpt LIKE ?)".into()
-            });
-            values.push(SqlValue::Text(fts_query));
+            let substring_index = query.chars().nth(2).is_some() && !query.contains(['%', '_']);
+            // The token index conflates C, C++ and C#. Let literal matching
+            // decide these names after the trigram candidate lookup.
+            let mut alternatives = Vec::new();
+            if !is_code_term(&query) {
+                alternatives.push("c.rowid IN (SELECT rowid FROM knowledge_cards_fts WHERE knowledge_cards_fts MATCH ?)".to_string());
+                values.push(SqlValue::Text(format!(
+                    "\"{}\"",
+                    query.replace('"', "\"\"")
+                )));
+            }
+            let contains =
+                "(c.title LIKE ? OR c.content LIKE ? OR c.tags LIKE ? OR c.source_excerpt LIKE ?)";
             if substring_index {
                 // Positional postings are unnecessary: a three-character candidate index,
                 // followed by the original LIKE predicate, preserves substring semantics.
@@ -3399,7 +3486,11 @@ impl KnowledgePersistence<'_> {
                     .collect::<String>()
                     .replace('"', "\"\"");
                 values.push(SqlValue::Text(format!("\"{prefix}\"")));
+                alternatives.push(format!("(c.rowid IN (SELECT rowid FROM knowledge_substrings WHERE knowledge_substrings MATCH ?) AND {contains})"));
+            } else {
+                alternatives.push(contains.into());
             }
+            conditions.push(format!("({})", alternatives.join(" OR ")));
             values.extend([
                 SqlValue::Text(like_query.clone()),
                 SqlValue::Text(like_query.clone()),
@@ -3776,10 +3867,21 @@ impl KnowledgePersistence<'_> {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn due(&mut self, limit: i64, today: &str) -> Result<Vec<ReviewCard>> {
-        // 到期题优先、不受每日上限；新题（next_review_at 为空）受每日配额控制。
-        // 复习队列只读取 ReviewItem 的 prompt/answer，不把知识条目全文带到客户端。
-        let remaining_new = self.remaining_new_quota(today)?;
+        self.review_session(limit, today).map(|(cards, _)| cards)
+    }
+
+    /// 队列与角标读取同一份配额快照，到期题优先，新题受每日配额限制。
+    pub(crate) fn review_session(
+        &mut self,
+        limit: i64,
+        today: &str,
+    ) -> Result<(Vec<ReviewCard>, ReviewStats)> {
+        let stats = self.stats(today)?;
+        if stats.due == 0 {
+            return Ok((Vec::new(), stats));
+        }
         let items = {
             let mut statement = self.conn.prepare(&format!(
                 "SELECT * FROM (
@@ -3802,80 +3904,69 @@ impl KnowledgePersistence<'_> {
             ))?;
             let items = statement
                 .query_map(
-                    params![today, limit, remaining_new, limit],
+                    params![today, limit, stats.new_cards, limit],
                     row_to_review_item,
                 )?
                 .collect::<Result<Vec<_>>>()?;
             items
         };
-        let mut cards = Vec::with_capacity(items.len());
-        for item in items {
-            if let Some(card) = self.review_card_from_item(item)? {
-                cards.push(card);
-            }
-        }
-        Ok(cards)
+        // 一条知识可能有多道题。一次读取条目元数据并解析双向关联，再按原题序装配。
+        let ids: Vec<_> = items.iter().map(|item| &item.knowledge_card_id).collect();
+        let ids_json = serde_json::to_string(&ids)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {} FROM knowledge_cards AS c WHERE c.deleted_at=''
+             AND c.id IN (SELECT value FROM json_each(?1))",
+            Self::SELECT_COLUMNS_WITH_ALIAS.replace("c.content,", "'' AS content,")
+        ))?;
+        let mut cards = statement
+            .query_map([ids_json], row_to_knowledge_card)?
+            .collect::<Result<Vec<_>>>()?;
+        self.resolve_related_ids(&mut cards)?;
+        let by_id: HashMap<_, _> = cards.iter().map(|card| (&card.id, card)).collect();
+        let queue = items
+            .into_iter()
+            .filter_map(|item| {
+                by_id
+                    .get(&item.knowledge_card_id)
+                    .map(|card| Self::review_card(item, card))
+            })
+            .collect();
+        Ok((queue, stats))
     }
 
-    /// 今天已学新题数（首评日为今天的非归档复习题）。
-    fn learned_new_today(&self, today: &str) -> Result<i64> {
-        self.conn.query_row(
-            "SELECT COUNT(*) FROM review_items AS ri
-             INNER JOIN knowledge_cards AS c ON c.id=ri.knowledge_card_id
-             WHERE ri.status!='archived' AND c.deleted_at='' AND c.status='confirmed'
-               AND ri.first_reviewed_at=?1",
-            params![today],
-            |row| row.get(0),
-        )
-    }
-
-    /// 今日新卡剩余额度 = 每日上限 - 今天已学新卡数（不低于 0）。
-    fn remaining_new_quota(&self, today: &str) -> Result<i64> {
+    /// 每道有效题只扫描一次。新题配额按首评日算，已练数量按最后复习日算。
+    pub(crate) fn stats(&self, today: &str) -> Result<ReviewStats> {
         let daily_limit = read_setting_i64(
             self.conn,
             REVIEW_NEW_DAILY_LIMIT_KEY,
             DEFAULT_REVIEW_NEW_DAILY_LIMIT,
         )?
         .clamp(0, 100);
-        Ok((daily_limit - self.learned_new_today(today)?).max(0))
-    }
-
-    /// 到期题数（不含新题）与已确认知识条目总数；供 due/stats 共用，避免语义分叉。
-    fn due_and_confirmed(&self, today: &str) -> Result<(i64, i64)> {
-        self.conn.query_row(
+        let (due_reviews, new_queue, learned, reviewed_today): (i64, i64, i64, i64) = self.conn.query_row(
             "SELECT
-                (SELECT COUNT(*) FROM review_items AS ri
-                 INNER JOIN knowledge_cards AS c ON c.id=ri.knowledge_card_id
-                 WHERE ri.status='active' AND c.deleted_at='' AND c.status='confirmed'
-                   AND ri.next_review_at!='' AND ri.next_review_at <= ?1),
-                (SELECT COUNT(*) FROM knowledge_cards WHERE deleted_at='' AND status='confirmed')",
-            params![today],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-    }
-
-    pub(crate) fn stats(&mut self, today: &str) -> Result<ReviewStats> {
-        let (due_only, total_confirmed) = self.due_and_confirmed(today)?;
-        let remaining_new = self.remaining_new_quota(today)?;
-        let new_queue: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM review_items AS ri
+                COUNT(*) FILTER (WHERE c.status='confirmed' AND ri.status='active'
+                                 AND ri.next_review_at!='' AND ri.next_review_at<=?1),
+                COUNT(*) FILTER (WHERE c.status='confirmed' AND ri.status='active' AND ri.next_review_at=''),
+                COUNT(*) FILTER (WHERE c.status='confirmed' AND ri.first_reviewed_at=?1),
+                COUNT(*) FILTER (WHERE ri.last_reviewed_at=?1)
+             FROM review_items AS ri
              INNER JOIN knowledge_cards AS c ON c.id=ri.knowledge_card_id
-             WHERE ri.status='active' AND c.deleted_at='' AND c.status='confirmed'
-               AND ri.next_review_at=''",
+             WHERE ri.status!='archived' AND c.deleted_at=''
+               AND ((ri.status='active' AND ri.next_review_at<=?1)
+                    OR ri.first_reviewed_at=?1 OR ri.last_reviewed_at=?1)",
+            params![today],
+            |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)),
+        )?;
+        let total_confirmed = self.conn.query_row(
+            "SELECT COUNT(*) FROM knowledge_cards WHERE deleted_at='' AND status='confirmed'",
             [],
             |row| row.get(0),
         )?;
-        let new_cards = new_queue.min(remaining_new);
-        let reviewed_today: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM review_items AS ri
-             INNER JOIN knowledge_cards AS c ON c.id=ri.knowledge_card_id
-             WHERE ri.status!='archived' AND c.deleted_at='' AND ri.last_reviewed_at=?1",
-            params![today],
-            |row| row.get(0),
-        )?;
+        let new_cards = new_queue.min((daily_limit - learned).max(0));
         Ok(ReviewStats {
-            due: due_only + new_cards,
-            due_reviews: due_only,
+            due: due_reviews + new_cards,
+            due_reviews,
             new_cards,
             reviewed_today,
             total_confirmed,
@@ -3980,7 +4071,9 @@ impl KnowledgePersistence<'_> {
             ],
         )?;
         tx.commit()?;
-        self.review_card_from_item(item)
+        Ok(self
+            .find(&item.knowledge_card_id)?
+            .map(|card| Self::review_card(item, &card)))
     }
 
     fn review_counts_between(&self, from: &str, to: &str) -> Result<BTreeMap<String, i64>> {
@@ -4075,24 +4168,13 @@ impl KnowledgePersistence<'_> {
                 ))
             },
         )?;
-        let reviewed_today: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM review_items AS ri
-             INNER JOIN knowledge_cards AS c ON c.id=ri.knowledge_card_id
-             WHERE ri.status!='archived' AND c.deleted_at='' AND ri.last_reviewed_at=?1",
-            params![today],
-            |row| row.get(0),
-        )?;
-        let (due_only, total_confirmed) = self.due_and_confirmed(today)?;
-        let new_queue: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM review_items AS ri
-             INNER JOIN knowledge_cards AS c ON c.id=ri.knowledge_card_id
-             WHERE ri.status='active' AND c.deleted_at='' AND c.status='confirmed'
-               AND ri.next_review_at=''",
-            [],
-            |row| row.get(0),
-        )?;
-        let new_cards = new_queue.min(self.remaining_new_quota(today)?);
-        let due = due_only + new_cards;
+        let ReviewStats {
+            reviewed_today,
+            due,
+            total_confirmed,
+            new_cards,
+            ..
+        } = self.stats(today)?;
 
         let upcoming_start = (today_date + Duration::days(1))
             .format("%Y-%m-%d")
@@ -4791,7 +4873,8 @@ fn validate_archive(archive: &PortableArchiveInput) -> std::result::Result<(), A
         return Err(ArchiveImportError::Invalid("知识来源或复用记录无效".into()));
     }
 
-    if !(1..=4).contains(&archive.version) {
+    if !(1..=5).contains(&archive.version) || (archive.version == 5) != archive.workspace.is_some()
+    {
         return Err(ArchiveImportError::Invalid(format!(
             "Unsupported portable archive version: {}",
             archive.version
@@ -5063,9 +5146,47 @@ fn row_to_article(row: &rusqlite::Row<'_>) -> Result<Article> {
     })
 }
 
+fn is_code_term(term: &str) -> bool {
+    term.contains(['+', '#', ':'])
+}
+
+fn is_cjk(c: char) -> bool {
+    matches!(c, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{323af}')
+}
+
+fn article_match_expression(terms: &[&str]) -> String {
+    // User text is literal, including hyphens in technical names. Keep
+    // intentional binary operators between terms, never a dangling one.
+    let operator = |term: &str| matches!(term, "AND" | "OR" | "NOT");
+    terms
+        .iter()
+        .enumerate()
+        .map(|(i, term)| {
+            if operator(term)
+                && i > 0
+                && i + 1 < terms.len()
+                && !operator(terms[i - 1])
+                && !operator(terms[i + 1])
+            {
+                term.to_string()
+            } else {
+                format!(r#""{}""#, term.replace('"', "\"\""))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn row_to_article_summary(row: &rusqlite::Row<'_>) -> Result<ArticleSummary> {
+    article_summary_with_preview(row, |content| crate::helpers::preview(content, 120))
+}
+
+fn article_summary_with_preview(
+    row: &rusqlite::Row<'_>,
+    preview: impl FnOnce(&str) -> String,
+) -> Result<ArticleSummary> {
     let tags: String = row.get(4)?;
-    let content: String = row.get(6)?;
+    let content = row.get_ref(6)?.as_str()?;
     let spaces: String = row.get(7)?;
     Ok(ArticleSummary {
         id: row.get(0)?,
@@ -5075,7 +5196,7 @@ fn row_to_article_summary(row: &rusqlite::Row<'_>) -> Result<ArticleSummary> {
         tags: parse_json_vec(&tags)?,
         spaces: parse_json_vec(&spaces)?,
         word_count: row.get(5)?,
-        preview: article_preview(&content, 120),
+        preview: preview(content),
     })
 }
 
@@ -5108,6 +5229,7 @@ fn row_to_review(row: &rusqlite::Row<'_>) -> Result<Review> {
 }
 
 fn row_to_knowledge_card(row: &rusqlite::Row<'_>) -> Result<KnowledgeCard> {
+    let declared_related_ids = parse_json_vec(&row.get::<_, String>(21)?)?;
     Ok(KnowledgeCard {
         id: row.get(0)?,
         card_type: row.get(1)?,
@@ -5130,8 +5252,8 @@ fn row_to_knowledge_card(row: &rusqlite::Row<'_>) -> Result<KnowledgeCard> {
         next_review_at: row.get(18)?,
         usage_count: row.get(19)?,
         last_used_at: row.get(20)?,
-        related_ids: parse_json_vec(&row.get::<_, String>(21)?)?,
-        declared_related_ids: parse_json_vec(&row.get::<_, String>(21)?)?,
+        related_ids: declared_related_ids.clone(),
+        declared_related_ids,
         first_reviewed_at: row.get(22)?,
         projects: parse_json_vec(&row.get::<_, String>(23)?)?,
     })
@@ -5157,20 +5279,6 @@ fn row_to_review_item(row: &rusqlite::Row<'_>) -> Result<ReviewItem> {
         next_review_at: row.get(15)?,
         first_reviewed_at: row.get(16)?,
     })
-}
-
-fn article_preview(content: &str, max_len: usize) -> String {
-    let plain = content
-        .chars()
-        .filter(|character| !matches!(character, '\n' | '\r'))
-        .collect::<String>();
-    if plain.chars().count() > max_len {
-        format!("{}...", plain.chars().take(max_len).collect::<String>())
-    } else if plain.is_empty() {
-        "(空内容)".into()
-    } else {
-        plain
-    }
 }
 
 /// Get the platform-specific data directory
@@ -5242,7 +5350,7 @@ mod migration_tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(version, 31);
+        assert_eq!(version, 32);
     }
 
     #[test]
@@ -5381,7 +5489,7 @@ mod migration_tests {
                 row.get(0)
             })
             .expect("read schema version");
-        assert_eq!(version, 31);
+        assert_eq!(version, 32);
     }
 
     fn v3_knowledge_cards_table() -> &'static str {
@@ -5549,7 +5657,7 @@ mod migration_tests {
                 row.get(0)
             })
             .expect("read schema version");
-        assert_eq!(version, 31);
+        assert_eq!(version, 32);
 
         // 已迁移的库再次 initialize 必须幂等，不报重复列错误
         db.initialize().expect("re-initialize is idempotent");
@@ -5583,7 +5691,7 @@ mod migration_tests {
                 row.get(0)
             })
             .expect("read schema version");
-        assert_eq!(version, 31);
+        assert_eq!(version, 32);
 
         let settings = db.review_settings().expect("default review settings");
         assert_eq!(settings.new_cards_per_day, 20);
@@ -6012,7 +6120,7 @@ mod migration_v5_tests {
                 row.get(0)
             })
             .expect("read schema version");
-        assert_eq!(version, 31);
+        assert_eq!(version, 32);
         db.initialize()
             .expect("re-initialize after v5 is idempotent");
     }
@@ -6084,7 +6192,7 @@ mod wallpaper_removal_migration_tests {
                 row.get(0)
             })
             .expect("read schema version");
-        assert_eq!(version, 31);
+        assert_eq!(version, 32);
     }
 }
 

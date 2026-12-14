@@ -8,12 +8,12 @@ type Tone = "neutral" | "good" | "warn" | "bad";
 export function InlineError({ message, onRetry, retrying = false }: { message: string; onRetry?: () => void; retrying?: boolean }) {
   if (!message) return null;
   return (
-    <div role="alert" aria-live="assertive" className="ui-alert-bad flex items-start gap-2">
-      <AlertTriangle size={15} className="mt-0.5 shrink-0" />
-      <div className="flex min-w-0 flex-1 items-center justify-between gap-3">
+    <div role="alert" aria-live="assertive" className="ui-alert-bad ui-inline-error">
+      <AlertTriangle size={17} aria-hidden="true" />
+      <div className="ui-inline-error-copy">
         <span className="min-w-0">{message}</span>
         {onRetry && (
-          <button type="button" onClick={onRetry} disabled={retrying} aria-busy={retrying} className="inline-flex shrink-0 items-center gap-1 font-semibold underline underline-offset-2 hover:opacity-80 disabled:cursor-wait disabled:opacity-70">
+          <button type="button" onClick={onRetry} disabled={retrying} aria-busy={retrying} className="ui-inline-retry">
             <RotateCw size={13} className={retrying ? "animate-spin" : ""} /> {retrying ? "重试中…" : "重试"}
           </button>
         )}
@@ -75,13 +75,13 @@ export function EmptyState({
   action?: ReactNode;
 }) {
   return (
-    <div className="ui-empty-state relative flex min-h-[200px] flex-col items-center justify-center px-5 py-10 text-center">
+    <div className="ui-empty-state relative flex flex-col items-center justify-center px-5 text-center">
       {Icon && (
         <span className="ui-empty-state-icon relative mb-4 flex h-12 w-12 items-center justify-center">
           <Icon size={22} strokeWidth={2} />
         </span>
       )}
-      <h3 className="relative text-sm font-semibold text-[var(--ui-text)]">{title}</h3>
+      <h2 className="relative text-sm font-semibold text-[var(--ui-text)]">{title}</h2>
       {description && (
         <p className="relative mt-1 max-w-sm text-xs leading-5 text-[var(--ui-text-subtle)]">{description}</p>
       )}
@@ -98,18 +98,13 @@ export function LoadingState({
   rows?: number;
 }) {
   return (
-    <div className="ui-panel-muted space-y-3 p-4" role="status" aria-live="polite">
-      <div className="flex items-center justify-between">
-        <span className="text-xs font-medium text-[var(--ui-text-subtle)]">{label}</span>
-        <span className="ui-skeleton h-2 w-16" />
+    <div className="ui-loading" role="status" aria-live="polite" aria-atomic="true">
+      <span>{label}</span>
+      <div aria-hidden="true">
+        {Array.from({ length: rows }, (_, index) => (
+          <div key={index} className="ui-skeleton" />
+        ))}
       </div>
-      {Array.from({ length: rows }).map((_, index) => (
-        <div key={index} className="ui-panel-muted p-3">
-          <div className="ui-skeleton mb-2 h-3 w-28 rounded-full" />
-          <div className="ui-skeleton mb-2 h-4 w-2/5 rounded-full" />
-          <div className="ui-skeleton h-3 w-full rounded-full" />
-        </div>
-      ))}
     </div>
   );
 }

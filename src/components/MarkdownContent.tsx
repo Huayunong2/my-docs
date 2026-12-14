@@ -2,7 +2,7 @@ import { Input } from "./ui/reading-surface";
 import { Button } from "./ui/button";
 import ReadingImage from "./workspace/ReadingImage";
 import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
@@ -430,23 +430,19 @@ function MermaidBlock({ chart }: { chart: string }) {
   );
 }
 
-function CodeBlock({ children, wrapToggle }: { children?: ReactNode; wrapToggle?: boolean }) {
+function CodeBlock({ children }: { children?: ReactNode }) {
   const codeElementProps = firstPropsFromNode(children);
   const highlightedChildren = codeElementProps?.children ?? children;
   const code = textFromNode(highlightedChildren).replace(/\n$/, "");
   const language = normalizeLanguage(languageFromNode(children));
   return <div className="not-prose">
     {language === "mermaid" ? <MermaidBlock chart={code} /> : (
-      <PlainCodeBlock code={code} language={language} wrapToggle={wrapToggle}>{highlightedChildren}</PlainCodeBlock>
+      <PlainCodeBlock code={code} language={language} wrapToggle>{highlightedChildren}</PlainCodeBlock>
     )}
   </div>;
 }
 
-function PreviewCodeBlock({ children }: { children?: ReactNode }) {
-  return <CodeBlock wrapToggle>{children}</CodeBlock>;
-}
-
-function MarkdownFenceNotice({ content, onRepairContent }: { content: string; onRepairContent?: (fixedContent: string) => void }) {
+function MarkdownFenceNotice({ content, onRepairContent, pending }: MarkdownContentProps) {
   const repair = useMemo(() => repairMarkdownFences(content), [content]);
   if (!repair.issues.length) return null;
 
@@ -468,6 +464,7 @@ function MarkdownFenceNotice({ content, onRepairContent }: { content: string; on
       </div>
       <button
         type="button"
+        disabled={pending}
         onClick={() => {
           if (onRepairContent) {
             onRepairContent(repair.fixedContent);
@@ -488,59 +485,68 @@ type MarkdownContentProps = {
   content: string;
   onWikiLink?: (title: string) => void;
   onRepairContent?: (fixedContent: string) => void;
-  previewTools?: boolean;
+  pending?: boolean;
 };
 
-function MarkdownContent({ content, onWikiLink, onRepairContent, previewTools }: MarkdownContentProps) {
+// Fragment URLs pass through the normal Markdown URL and HTML sanitizers.
+// The title is only passed to the internal search callback.
+const wikiPrefix = "#wiki/";
+const wikiOptions = {
+  aliasDivider: "|",
+  pageResolver: (name: string) => [name],
+  // With Unicode matching, paired surrogates stay intact. A partially typed link is still renderable.
+  hrefTemplate: (name: string) => wikiPrefix + encodeURIComponent(name.replace(/[\uD800-\uDFFF]/gu, "\uFFFD")),
+};
+
+const MarkdownBody = memo(function MarkdownBody({ content, onWikiLink }: MarkdownContentProps) {
+  const components = useMemo<Components>(() => ({
+    code: ({ children, className }) => {
+      const rawLanguage = (className || "").split(/\s+/).find((item) => item.startsWith("language-"))?.slice("language-".length) || "";
+      const language = normalizeLanguage(rawLanguage);
+      return (
+        <code data-language={language || undefined} className={`ui-inline-code rounded px-1.5 py-0.5 font-mono text-[0.92em] ${className || ""}`}>
+          {children}
+        </code>
+      );
+    },
+    pre: CodeBlock,
+    a: ({ href, children }) => {
+      if (!href) return <>{children}</>;
+      if (href.startsWith(wikiPrefix)) {
+        if (!onWikiLink) return <>{children}</>;
+        try {
+          const title = decodeURIComponent(href.slice(wikiPrefix.length));
+          return <button type="button" onClick={() => onWikiLink(title)}
+            className="ui-wiki-link px-1 py-0.5 font-medium">{children}</button>;
+        } catch {
+          return <>{children}</>;
+        }
+      }
+      return <a href={href} className="text-[var(--ui-accent-text)] underline" target="_blank" rel="noopener noreferrer">{children}</a>;
+    },
+    img: ({ src, alt }) => <ReadingImage src={typeof src === "string" ? src : ""} alt={alt || ""}/>,
+    table: ({ children }) => <div className="reading-table" tabIndex={0} role="region" aria-label="Markdown 表格"><table>{children}</table></div>,
+    th: ({ children, style }) => <th scope="col" className="border border-[var(--ui-border)] px-2 py-1" style={{ textAlign: style?.textAlign ?? "start" }}>{children}</th>,
+    td: ({ children, style }) => <td className="border border-[var(--ui-border)] px-2 py-1" style={{ textAlign: style?.textAlign ?? "start" }}>{children}</td>,
+  }), [onWikiLink]);
+
+  return <ReactMarkdown
+    remarkPlugins={content.includes("[[") ? [remarkGfm, [remarkWikiLink, wikiOptions]] : [remarkGfm]}
+    rehypePlugins={/```|~~~/.test(content)
+      ? [rehypeSanitize, [rehypeHighlight, { detect: false, plainText: ["mermaid", "text", "txt", "plaintext"] }]]
+      : [rehypeSanitize]}
+    components={components}
+  >{content}</ReactMarkdown>;
+});
+
+function MarkdownContent({ content, onWikiLink, onRepairContent, pending }: MarkdownContentProps) {
   if (!content.trim()) {
     return <p className="text-sm italic text-[var(--ui-text-subtle)]">输入 Markdown 内容以预览...</p>;
   }
-
   return (
     <div className="markdown-content prose min-w-0 max-w-full break-words">
-      <MarkdownFenceNotice content={content} onRepairContent={onRepairContent} />
-      <ReactMarkdown
-        remarkPlugins={[
-          remarkGfm,
-          [
-            remarkWikiLink,
-            {
-              aliasDivider: "|",
-              pageResolver: (name: string) => [name],
-              hrefTemplate: (permalink: string) => `wiki:${permalink}`,
-            },
-          ],
-        ]}
-        rehypePlugins={[
-          rehypeSanitize,
-          [rehypeHighlight, { detect: false, plainText: ["mermaid", "text", "txt", "plaintext"] }],
-        ]}
-        components={{
-          code: ({ children, className }) => {
-            const rawLanguage = (className || "").split(/\s+/).find((item) => item.startsWith("language-"))?.slice("language-".length) || "";
-            const language = normalizeLanguage(rawLanguage);
-            return (
-              <code data-language={language || undefined} className={`ui-inline-code rounded px-1.5 py-0.5 font-mono text-[0.92em] ${className || ""}`}>
-                {children}
-              </code>
-            );
-          },
-          pre: previewTools ? PreviewCodeBlock : CodeBlock,
-          a: ({ href, children }) => {
-            if (href?.startsWith("wiki:")) {
-              const title = decodeURIComponent(href.slice(5));
-              return <button type="button" onClick={() => onWikiLink?.(title)} className="ui-wiki-link px-1 py-0.5 font-medium">{children}</button>;
-            }
-            return <a href={href} className="text-[var(--ui-accent-text)] underline" target="_blank" rel="noopener noreferrer">{children}</a>;
-          },
-          img: ({ src, alt }) => <ReadingImage src={typeof src === "string" ? src : ""} alt={alt || ""}/>,
-          table: ({ children }) => <div className="reading-table" tabIndex={previewTools ? 0 : undefined} role={previewTools ? "region" : undefined} aria-label={previewTools ? "Markdown 表格" : undefined}><table>{children}</table></div>,
-          th: ({ children, style }) => <th scope="col" className="border border-[var(--ui-border)] px-2 py-1" style={{ textAlign: style?.textAlign ?? "start" }}>{children}</th>,
-          td: ({ children, style }) => <td className="border border-[var(--ui-border)] px-2 py-1" style={{ textAlign: style?.textAlign ?? "start" }}>{children}</td>,
-        }}
-      >
-        {content}
-      </ReactMarkdown>
+      <MarkdownFenceNotice content={content} onRepairContent={onRepairContent} pending={pending} />
+      <MarkdownBody content={content} onWikiLink={onWikiLink} />
     </div>
   );
 }

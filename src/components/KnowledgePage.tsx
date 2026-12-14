@@ -1,9 +1,12 @@
 import DatePickerPopover from "./ui/date-picker";
 import { Input, Textarea } from "./ui/reading-surface";
 import { Button, IconButton } from "./ui/button";
+import { useMobileLayout } from "../lib/useMobileLayout";
+import { useWideLayout } from "../lib/useWideLayout";
 import { useReadingScroll } from "../lib/useReadingScroll";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import MarkdownTools from "./MarkdownTools";
+import { contentLength } from "../lib/textMetrics";
 import KnowledgeLibrary, { type LibraryFilter } from "./knowledge/KnowledgeLibrary";
 import ReadingActions from "./workspace/ReadingActions";
 import KnowledgeReader from "./knowledge/KnowledgeReader";
@@ -11,10 +14,8 @@ import { SpaceIcon } from "./knowledge/SpaceIcon";
 import RelatedKnowledgeField, { useRelatedKnowledgeLabels } from "./knowledge/RelatedKnowledgeField";
 import "./knowledge/knowledge.css";
 import { Link } from "@tanstack/react-router";
-import CodeMirror from "@uiw/react-codemirror";
-import { EditorView } from "@codemirror/view";
-import { markdown } from "@codemirror/lang-markdown";
-import { Line, LineChart, ResponsiveContainer, Tooltip } from "recharts";
+import type { EditorView } from "@codemirror/view";
+import DeferredEditor from "./workspace/DeferredEditor";
 import {
   ArrowLeft,
   BookOpen,
@@ -46,12 +47,11 @@ import { cardStatusLabels as statusLabels, cardTypeLabels as typeLabels } from "
 import { normalizeSpaceNames, normalizeTags } from "../lib/tags";
 import ArticleDetail from "./ArticleDetail";
 import ReviewSourceDetail from "./ReviewSourceDetail";
-import ReviewItemsPanel from "./ReviewItemsPanel";
-import KnowledgeImportDialog from "./KnowledgeImportDialog";
-import SpaceManagerDialog from "./SpaceManagerDialog";
+
+
 import SpaceAutocomplete from "./ui/space-autocomplete";
-import { useConfirmDialog } from "./ui/Feedback";
-import { refreshKnowledgeMetadata as refreshKnowledgeMetadataQuery } from "../lib/knowledgeMetadata";
+import { InlineError, useConfirmDialog } from "./ui/Feedback";
+import { declaredRelatedIds, refreshKnowledgeMetadata as refreshKnowledgeMetadataQuery } from "../lib/knowledgeMetadata";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -62,7 +62,7 @@ import {
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "./ui/sheet";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 import { toast } from "sonner";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { connectionReturnStorageKey, readLocalStorage, readSessionStorage, writeLocalStorage, writeSessionStorage } from "../lib/storage";
 import { readKnowledgeDraft, removeKnowledgeDraft, writeKnowledgeDraft, type KnowledgeDraftSnapshot } from "../lib/knowledgeDraft";
 import { nextKnowledgeCardStatus } from "../lib/knowledgeStatus";
@@ -127,12 +127,6 @@ function toDraft(card: KnowledgeCard): DraftState {
     source_review_id: card.source_review_id,
     source_excerpt: card.source_excerpt || "",
   };
-}
-
-function declaredRelatedIds(card: KnowledgeCard): string[] {
-  return Array.isArray(card.declared_related_ids)
-    ? card.declared_related_ids
-    : card.related_ids || [];
 }
 
 function payloadFromDraft(draft: DraftState, relatedIds: string[] = []) {
@@ -260,14 +254,9 @@ function sortKnowledgeCards(items: KnowledgeCard[], sort: KnowledgeSort) {
   });
 }
 
-function mergeProjectCounts(current: api.KnowledgeProject[], incoming: api.KnowledgeProject[]) {
-  const merged = [...current];
-  for (const project of incoming) {
-    const existing = merged.findIndex((item) => item.name.toLocaleLowerCase() === project.name.toLocaleLowerCase());
-    if (existing >= 0) merged[existing] = project;
-    else merged.push(project);
-  }
-  return merged.sort((a, b) => (b.total_count ?? b.count) - (a.total_count ?? a.count) || a.name.localeCompare(b.name));
+function sortedSpaces(spaces: api.KnowledgeProject[]) {
+  const unique = new Map(spaces.map(space => [space.name.toLocaleLowerCase(), space]));
+  return [...unique.values()].sort((a, b) => (b.total_count ?? b.count) - (a.total_count ?? a.count) || a.name.localeCompare(b.name));
 }
 
 function listSignature(values: string[] | undefined, normalize = normalizeTags) {
@@ -276,6 +265,27 @@ function listSignature(values: string[] | undefined, normalize = normalizeTags) 
     .sort()
     .join("\u001f");
 }
+
+function knowledgeListOptions(filters: {
+  cardType: string; status: KnowledgeStatusFilter; usage: KnowledgeUsage; tag: string; project: string;
+  q: string; sort: KnowledgeSort; quality: KnowledgeQuality; page: number;
+}) {
+  const { cardType, status, usage, tag, project, q, sort, quality, page } = filters;
+  return {
+    queryKey: api.knowledgeQueryKeys.cards({ ...filters, page: String(page), pageSize: String(knowledgePageSize) }),
+    queryFn: ({ signal }: { signal: AbortSignal }) => api.queryKnowledgeCards({
+      summary: true, card_type: cardType, status: status === "all" ? undefined : status,
+      q, usage: usage || undefined, tag: tag || undefined, project: project || undefined,
+      sort, quality: quality || undefined, page, page_size: knowledgePageSize,
+    }, { signal }),
+    staleTime: knowledgeQueryStaleTime,
+  };
+}
+
+const SpaceManagerDialog = lazy(() => import("./SpaceManagerDialog"));
+const ReviewItemsPanel = lazy(() => import("./ReviewItemsPanel"));
+const KnowledgeImportDialog = lazy(() => import("./KnowledgeImportDialog"));
+const IntervalChart = lazy(() => import("./knowledge/IntervalChart"));
 
 export default function KnowledgePage({
   onEditDate,
@@ -324,33 +334,29 @@ export default function KnowledgePage({
 }) {
   const [cards, setCards] = useState<KnowledgeCard[]>([]);
   const [detailCard, setDetailCard] = useState<KnowledgeCard | null>(null);
-  const [summaryAvailable, setSummaryAvailable] = useState(false);
-  const [summary, setSummary] = useState<api.KnowledgeSummary>({ total: 0, draft: 0, confirmed: 0, outdated: 0, missing_source: 0, missing_project: 0, missing_tags: 0, short_content: 0 });
   const [duplicateCards, setDuplicateCards] = useState<KnowledgeCard[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [page, setPage] = useState(() => Math.max(1, initialPage || 1));
   const [totalCards, setTotalCards] = useState(0);
-  const [hasMore, setHasMore] = useState(false);
   const [draft, setDraft] = useState<DraftState>(emptyDraft);
+  const draftLength = useMemo(() => contentLength(draft.content), [draft.content]);
   const [activeStatus, setActiveStatus] = useState<KnowledgeStatusFilter>(initialStatus || "all");
   const [typeFilter, setTypeFilter] = useState(initialType || "");
   const [usageFilter, setUsageFilter] = useState<KnowledgeUsage>(initialUsage || "");
   const [qualityFilter, setQualityFilter] = useState<KnowledgeQuality>(initialQuality || "");
   const [sort, setSort] = useState<KnowledgeSort>(initialSort || "updated");
   const [tagFilter, setTagFilter] = useState(initialTag || "");
-  const [tagCounts, setTagCounts] = useState<api.KnowledgeTagCount[]>([]);
   const [tagInput, setTagInput] = useState("");
   const [projectFilter, setProjectFilter] = useState(initialProject || "");
-  const [projectCounts, setProjectCounts] = useState<api.KnowledgeProject[]>([]);
   const [spaceFilterQuery, setSpaceFilterQuery] = useState("");
   const [spacesExpanded, setSpacesExpanded] = useState(false);
   const [spaceArticles, setSpaceArticles] = useState<api.ArticleSummary[]>([]);
   const [spaceArticlesLoading, setSpaceArticlesLoading] = useState(false);
   const [spaceArticlesError, setSpaceArticlesError] = useState("");
   const [projectInput, setProjectInput] = useState("");
-  const [spaceManagerOpen, setSpaceManagerOpen] = useState(false);
-  const [importOpen, setImportOpen] = useState(false);
+  const [spaceManagerOpen, setSpaceManagerOpen] = useState<boolean | null>(null);
+  const [importOpen, setImportOpen] = useState<boolean | null>(null);
   const [batchMode, setBatchMode] = useState<KnowledgeBatchMode>("");
   const [batchValue, setBatchValue] = useState("");
   const [readerTab, setReaderTab] = useState<"read" | "edit" | "review">(initialView === "detail" && !initialCardId ? "edit" : "read");
@@ -362,6 +368,7 @@ export default function KnowledgePage({
 
   const sheetReturnFocusRef = useRef<HTMLElement | null>(null);
   const libraryMenuTrigger = useRef<HTMLButtonElement>(null);
+  const [managerTrigger, setManagerTrigger] = useState<typeof sheetReturnFocusRef>(libraryMenuTrigger);
   const libraryDialogReturnFocus = useRef<HTMLElement | null>(null);
   const afterLibraryOverlayClose = useRef<(() => void) | null>(null);
   const runLibraryOverlayAction = () => {
@@ -376,7 +383,8 @@ export default function KnowledgePage({
   });
   const [query, setQuery] = useState(initialQuery || "");
   const [mobileView, setMobileView] = useState<KnowledgeView>(initialView || (initialCardId ? "detail" : "list"));
-  const [isMobile, setIsMobile] = useState(() => typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches);
+  const isMobile = useMobileLayout();
+  const wide = useWideLayout();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [saveState, setSaveState] = useState<SaveState>("idle");
@@ -393,7 +401,6 @@ export default function KnowledgePage({
   const [organizeOpen, setOrganizeOpen] = useState(false);
   const [recoverableDraft, setRecoverableDraft] = useState<StoredKnowledgeDraft | null>(null);
   const [draftRelatedIds, setDraftRelatedIds] = useState<string[]>([]);
-  const [reviewHistory, setReviewHistory] = useState<api.ReviewHistoryEntry[]>([]);
   const autoSaveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const draftStorageTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const validationSummaryRef = useRef<HTMLDivElement>(null);
@@ -409,21 +416,52 @@ export default function KnowledgePage({
   const { confirm, dialog } = useConfirmDialog();
   const queryClient = useQueryClient();
   const isNewRoute = initialView === "detail" && !initialCardId;
-  const invalidateKnowledgeQueries = () => Promise.all([
-    queryClient.invalidateQueries({ queryKey: api.knowledgeQueryKeys.cardsRoot }),
-    queryClient.invalidateQueries({ queryKey: api.knowledgeQueryKeys.labelsRoot }),
-    queryClient.invalidateQueries({ queryKey: api.knowledgeQueryKeys.summaryRoot }),
-  ]);
-  const invalidateKnowledgeMetadata = () => Promise.all([
-    queryClient.invalidateQueries({ queryKey: api.knowledgeQueryKeys.tags }),
-    queryClient.invalidateQueries({ queryKey: api.knowledgeQueryKeys.projects }),
-  ]);
-  const refreshMetadata = async () => {
-    const metadata = await refreshKnowledgeMetadataQuery(queryClient);
-    setTagCounts(metadata.tags);
-    setProjectCounts(mergeProjectCounts([], metadata.projects));
-    return metadata;
+  const detailVisible = mobileView === "detail" || !!initialCardId || isNewRoute;
+  // Editing either the document or its questions must keep the same form tree across breakpoints.
+  const split = wide && detailVisible && !focused && readerTab === "read";
+  const libraryVisible = !detailVisible || split;
+  const needsMetadata = !detailVisible || readerTab === "edit" || mobileFiltersOpen || !!importOpen;
+  const tagsQuery = useQuery({
+    queryKey: api.knowledgeQueryKeys.tags,
+    queryFn: ({ signal }) => api.listKnowledgeTags({ signal }),
+    enabled: needsMetadata,
+    staleTime: 60_000,
+  });
+  const spacesQuery = useQuery({
+    queryKey: api.knowledgeQueryKeys.projects,
+    queryFn: ({ signal }) => api.listSpaces({ signal }),
+    select: sortedSpaces,
+    enabled: needsMetadata,
+    staleTime: 60_000,
+  });
+  const tagCounts = tagsQuery.data ?? [];
+  const projectCounts = spacesQuery.data ?? [];
+  const summaryQuery = useQuery({
+    queryKey: api.knowledgeQueryKeys.summary(projectFilter),
+    queryFn: ({ signal }) => api.getKnowledgeSummary(projectFilter, { signal }),
+    enabled: !detailVisible || mobileFiltersOpen,
+    staleTime: knowledgeQueryStaleTime,
+  });
+  const unavailable = [
+    { label: "标签", query: tagsQuery },
+    { label: "空间", query: spacesQuery },
+    { label: "条目统计", query: summaryQuery },
+  ].filter(({ query }) => query.isEnabled && query.isError);
+  const metadataWarning = unavailable.length > 0 && (
+    <InlineError
+      message={unavailable.map(({ label, query }) => label + (query.data ? "刷新失败，显示上次读取结果" : "暂时无法读取")).join("。")}
+      retrying={unavailable.some(({ query }) => query.isFetching)}
+      onRetry={() => unavailable.forEach(({ query }) => void query.refetch())}
+    />
+  );
+  const invalidateKnowledgeQueries = () => {
+    void queryClient.invalidateQueries({ queryKey: api.reviewQueryKeys.due });
+    return Promise.all([
+      queryClient.invalidateQueries({ queryKey: api.knowledgeQueryKeys.cardsRoot }),
+      queryClient.invalidateQueries({ queryKey: api.knowledgeQueryKeys.labelsRoot }),
+    ]);
   };
+  const refreshMetadata = () => refreshKnowledgeMetadataQuery(queryClient);
   const showNotice = (message: string, tone: NoticeTone = "neutral") => {
     setNotice(message);
     setNoticeTone(tone);
@@ -531,14 +569,6 @@ export default function KnowledgePage({
   };
 
   useEffect(() => {
-    const media = window.matchMedia("(max-width: 767px)");
-    const update = () => setIsMobile(media.matches);
-    update();
-    media.addEventListener?.("change", update);
-    return () => media.removeEventListener?.("change", update);
-  }, []);
-
-  useEffect(() => {
     const nextProject = initialProject || "";
     if (nextProject !== projectFilter) setProjectFilter(nextProject);
   }, [initialProject, projectFilter]);
@@ -597,7 +627,7 @@ export default function KnowledgePage({
     return [selected, ...matching];
   }, [normalizedSpaceFilterQuery, projectCounts, projectFilter]);
   const visibleProjectCounts = spacesExpanded || normalizedSpaceFilterQuery ? filteredProjectCounts : filteredProjectCounts.slice(0, 6);
-  const counts = summary;
+  const counts = summaryQuery.data;
 
   // 本地临时副本是路由离开、切后台和自动保存竞态下的恢复网；服务端仍是唯一权威数据源。
   useEffect(() => {
@@ -858,79 +888,31 @@ export default function KnowledgePage({
       }
     }
     const requestId = ++cardListRequestRef.current;
+    // 单栏阅读和新建只需要当前条目，草稿恢复不依赖列表请求成功。
+    if (!libraryVisible) {
+      if (isNewRoute && !selectedId) lastSavedSignature.current = "";
+      setLoading(false);
+      return;
+    }
     try {
       const cardType = filtersOverride?.cardType ?? typeFilter;
       const status = filtersOverride?.status ?? activeStatus;
-      const statusParam = status === "all" ? undefined : status;
       const usage = filtersOverride?.usage ?? usageFilter;
       const tag = filtersOverride?.tag ?? tagFilter;
       const project = filtersOverride?.project ?? projectFilter;
       const cardSort = filtersOverride?.sort ?? sort;
       const quality = filtersOverride?.quality ?? qualityFilter;
-      const search = (queryOverride ?? query).trim();
+      const search = (queryOverride ?? routeQueryRef.current).trim();
       const currentPage = Math.max(1, pageOverride ?? page);
-      const filterKey = {
-        cardType: cardType || "",
-        status: status || "",
-        usage: usage || "",
-        tag: tag || "",
-        project: project || "",
-        q: search,
-        sort: cardSort,
-        quality: quality || "",
-        page: String(currentPage),
-        pageSize: String(knowledgePageSize),
-      };
-      const [pageResult, summaryResult] = await Promise.all([
-        queryClient.fetchQuery({
-          queryKey: api.knowledgeQueryKeys.cards(filterKey),
-          queryFn: ({ signal }) => api.queryKnowledgeCards({ summary:true,
-            card_type: cardType,
-            status: statusParam,
-            q: search,
-            usage: usage || undefined,
-            tag: tag || undefined,
-            project: project || undefined,
-            sort: cardSort,
-            quality: quality || undefined,
-            page: currentPage,
-            page_size: knowledgePageSize,
-          }, { signal }),
-          staleTime: knowledgeQueryStaleTime,
-        }),
-        queryClient.fetchQuery({
-          queryKey: api.knowledgeQueryKeys.summary(project),
-          queryFn: ({ signal }) => api.getKnowledgeSummary(project, { signal }),
-          staleTime: knowledgeQueryStaleTime,
-        }).catch(() => null),
-      ]);
+      const pageResult = await queryClient.fetchQuery(knowledgeListOptions({
+        cardType, status, usage, tag, project, q: search,
+        sort: cardSort, quality, page: currentPage,
+      }));
       if (requestId !== cardListRequestRef.current) return;
       setCards(pageResult.cards);
-      setSummaryAvailable(!!summaryResult);
-      if (summaryResult) setSummary(summaryResult);
       setTotalCards(pageResult.total);
-      setHasMore(pageResult.has_more);
       setPage(pageResult.page);
       setSelectedIds((ids) => ids.filter((id) => pageResult.cards.some((card) => card.id === id)));
-      if (isNewRoute && !selectedId) {
-        // 筛选/列表刷新不应清掉尚未创建的新知识条目草稿（包括空间、来源和关联条目）。
-        // 如果页面曾被路由卸载，优先恢复本地临时副本。
-        const stored = readKnowledgeDraft<DraftState>(null);
-        if (stored && hasDraftInput(stored.draft)) {
-          setDraft((current) => hasDraftInput(current) ? current : { ...emptyDraft, ...stored.draft, status: stored.draft.status || "draft" });
-          setDraftRelatedIds((current) => current.length ? current : stored.relatedIds);
-          if (!hasDraftInput(draft)) {
-            setDirty(true);
-            setSaveState("idle");
-            setNotice("已恢复离开前的本地草稿，请保存后继续。");
-            setNoticeTone("neutral");
-          }
-        } else {
-          setDraft((current) => hasDraftInput(current) ? current : { ...emptyDraft, status: "draft" });
-        }
-        lastSavedSignature.current = "";
-        return;
-      }
       // Browsing must not implicitly open a card or replace a deep-linked document.
       if (initialCardId || (selectedId && (keepSelection || mobileView === "detail"))) return;
       editorGenerationRef.current += 1;
@@ -947,49 +929,17 @@ export default function KnowledgePage({
     }
   };
 
-  useEffect(() => { void loadCards(false); }, [activeStatus, qualityFilter, typeFilter, usageFilter, tagFilter, projectFilter, sort, page]);
+  useEffect(() => { void loadCards(false, !detailVisible); }, [libraryVisible, activeStatus, qualityFilter, typeFilter, usageFilter, tagFilter, projectFilter, sort, page]);
 
-  // 当前页稳定后预取下一页；用户点击下一页时通常可以直接从 Query cache 读取。
-  useEffect(() => {
-    if (!hasMore || loading) return;
-    const nextPage = page + 1;
-    const cardType = typeFilter || undefined;
-    const status = activeStatus || undefined;
-    const statusParam = status === "all" ? undefined : status;
-    const usage = usageFilter || undefined;
-    const tag = tagFilter || undefined;
-    const project = projectFilter || undefined;
-    const quality = qualityFilter || undefined;
-    const search = query.trim();
-    const filterKey = {
-      cardType: cardType || "",
-      status: status || "",
-      usage: usage || "",
-      tag: tag || "",
-      project: project || "",
-      q: search,
-      sort,
-      quality: quality || "",
-      page: String(nextPage),
-      pageSize: String(knowledgePageSize),
-    };
-    void queryClient.prefetchQuery({
-      queryKey: api.knowledgeQueryKeys.cards(filterKey),
-      queryFn: ({ signal }) => api.queryKnowledgeCards({ summary:true,
-        card_type: cardType,
-        status: statusParam,
-        q: search,
-        usage,
-        tag,
-        project,
-        quality,
-        sort,
-        page: nextPage,
-        page_size: knowledgePageSize,
-      }, { signal }),
-      staleTime: knowledgeQueryStaleTime,
-    }).catch(() => { /* 预取失败不影响当前页，点击后仍会正常请求 */ });
-  }, [activeStatus, hasMore, loading, page, projectFilter, qualityFilter, query, queryClient, sort, tagFilter, typeFilter, usageFilter]);
+  // 只在用户准备翻页时预取，不用尚未提交的搜索框内容发请求。
+  const prefetchPage = (next: number) => {
+    if (!libraryVisible || loading || next < 1 || next > pageCount) return;
+    void queryClient.prefetchQuery(knowledgeListOptions({
+      cardType: typeFilter, status: activeStatus, usage: usageFilter,
+      tag: tagFilter, project: projectFilter, quality: qualityFilter,
+      sort, q: routeQueryRef.current.trim(), page: next,
+    }));
+  };
 
   // 浏览器后退/前进只改变 URL 查询参数时，也要重新加载对应结果；手动搜索已在 searchCards 中即时加载。
   useEffect(() => {
@@ -1000,18 +950,6 @@ export default function KnowledgePage({
     setPage(1);
     void loadCards(false, true, nextQuery, undefined, 1);
   }, [initialQuery]);
-
-  useEffect(() => {
-    let cancelled = false;
-    queryClient.fetchQuery({
-      queryKey: api.knowledgeQueryKeys.tags,
-      queryFn: ({ signal }) => api.listKnowledgeTags({ signal }),
-      staleTime: 60_000,
-    })
-      .then((tags) => { if (!cancelled) setTagCounts(tags); })
-      .catch(() => { if (!cancelled) setTagCounts([]); });
-    return () => { cancelled = true; };
-  }, [queryClient]);
 
   const loadSourceDetail = async (): Promise<{ article: Article | null; review: api.Review | null } | null> => {
     // 草稿是当前编辑态的唯一来源；不能在用户清空/替换定位后回退到旧知识条目字段。
@@ -1054,18 +992,6 @@ export default function KnowledgePage({
       if (requestId === sourceRequestRef.current) setSourceLoading(false);
     }
   };
-
-  useEffect(() => {
-    let cancelled = false;
-    queryClient.fetchQuery({
-      queryKey: api.knowledgeQueryKeys.projects,
-      queryFn: ({ signal }) => api.listSpaces({ signal }),
-      staleTime: 60_000,
-    })
-      .then((projects) => { if (!cancelled) setProjectCounts((current) => mergeProjectCounts(current, projects)); })
-      .catch(() => { if (!cancelled) setProjectCounts([]); });
-    return () => { cancelled = true; };
-  }, [queryClient]);
 
   useEffect(() => {
     const sourceArticleId = draft.source_article_id.trim();
@@ -1209,8 +1135,8 @@ export default function KnowledgePage({
     updateDraft({ projectsText: parsedProjects.filter((item) => item !== project).join(", ") });
   };
 
-  const openSpaceManager = (origin = document.activeElement) => {
-    libraryDialogReturnFocus.current = origin instanceof HTMLElement ? origin : null;
+  const openSpaceManager = (trigger: typeof sheetReturnFocusRef) => {
+    setManagerTrigger(trigger);
     setSpaceManagerOpen(true);
   };
   const openImport = (origin = document.activeElement) => {
@@ -1219,19 +1145,25 @@ export default function KnowledgePage({
   };
 
   const handleSpacesChanged = (
-    spaces: api.KnowledgeProject[],
-    change?: { previousName?: string; nextName?: string },
+    spaces: api.KnowledgeProject[] | undefined,
+    change: { previousName?: string; nextName?: string },
   ) => {
-    const activeSpaces = spaces.filter((space) => space.status !== "archived");
-    setProjectCounts(mergeProjectCounts([], activeSpaces));
+    const activeSpaces = spaces?.filter((space) => space.status !== "archived");
+    const queryKey = api.knowledgeQueryKeys.projects;
+    if (activeSpaces) {
+      void queryClient.cancelQueries({ queryKey });
+      queryClient.setQueryData(queryKey, activeSpaces);
+    } else {
+      void queryClient.invalidateQueries({ queryKey });
+    }
     const currentName = projectFilter.trim().toLocaleLowerCase();
-    if (change?.previousName && currentName === change.previousName.trim().toLocaleLowerCase()) {
-      const nextName = change.nextName && activeSpaces.some((space) => space.name.toLocaleLowerCase() === change.nextName?.toLocaleLowerCase())
+    if (change.previousName && currentName === change.previousName.trim().toLocaleLowerCase()) {
+      const nextName = change.nextName && (!activeSpaces || activeSpaces.some((space) => space.name === change.nextName))
         ? change.nextName
         : "";
       changeProject(nextName);
     }
-    void invalidateKnowledgeMetadata();
+    if (change.previousName && change.previousName !== change.nextName) void invalidateKnowledgeQueries();
   };
 
   const handleImported = async () => {
@@ -1289,7 +1221,10 @@ export default function KnowledgePage({
             : item;
           setCards((items) => items.map(patch));
           setDetailCard((item) => item?.id === touched.id ? patch(item) : item);
-          void invalidateKnowledgeQueries();
+          // Opening changes usage ordering only. Keep the document and review queue warm.
+          queryClient.setQueryData<KnowledgeCard>(api.knowledgeQueryKeys.card(touched.id),
+            cached => cached && patch(cached));
+          void queryClient.invalidateQueries({ queryKey: ["knowledgeCards", "filtered"], refetchType: "none" });
         })
         .catch(() => { /* 使用计数失败不打扰用户 */ });
     }
@@ -1365,16 +1300,12 @@ export default function KnowledgePage({
     return () => { cancelled = true; };
   }, [cards, detailReload, initialCardId, initialNonce, onSearchParamsChange, queryClient]);
 
-  // 单卡复习历史（间隔趋势折线）
-  useEffect(() => {
-    setReviewHistory([]);
-    if (!selectedId) return;
-    let cancelled = false;
-    api.getReviewHistory(selectedId)
-      .then((history) => { if (!cancelled) setReviewHistory(history); })
-      .catch(() => { if (!cancelled) setReviewHistory([]); });
-    return () => { cancelled = true; };
-  }, [selectedId]);
+  const historyQuery = useQuery({
+    queryKey: ["knowledgeReviewHistory", selectedId],
+    queryFn: () => api.getReviewHistory(selectedId!),
+    enabled: !!selectedId && readerTab === "review",
+  });
+  const reviewHistory = historyQuery.data ?? [];
 
   const incomingRelatedIds = useMemo(() => {
     if (!selectedCard) return [];
@@ -1400,7 +1331,7 @@ export default function KnowledgePage({
     const search = draft.title.trim();
     const requestId = ++duplicateSearchRequestRef.current;
     setDuplicateCards([]);
-    if (search.length < 3) return;
+    if (readerTab !== "edit" || search.length < 3) return;
     const timer = setTimeout(() => {
       void queryClient.fetchQuery({
         queryKey: api.knowledgeQueryKeys.cards({ q: search, sort: "updated", page: "1", pageSize: "8" }),
@@ -1415,7 +1346,7 @@ export default function KnowledgePage({
         });
     }, 450);
     return () => clearTimeout(timer);
-  }, [draft.title, queryClient]);
+  }, [draft.title, queryClient, readerTab]);
 
   const startNew = () => {
     const open = async () => {
@@ -1955,7 +1886,6 @@ export default function KnowledgePage({
           ? { label: "新建知识条目", onClick: startNew }
           : { label: "查看全部知识条目", onClick: () => changeStatus("all") };
 
-  const detailVisible = mobileView === "detail" || !!initialCardId || isNewRoute;
   // Remember only the ID. Resolve off-page titles through the same read API as related entries.
   const lastReadId = !detailVisible && !loading && !error ? readSessionStorage(readingKey) : null;
   const onPage = cards.find(card => card.id === lastReadId);
@@ -1977,6 +1907,7 @@ export default function KnowledgePage({
   if (usageFilter) libraryFilters.push({ label: "从未打开", onRemove: () => changeUsage("") });
   if (qualityFilter) libraryFilters.push({ label: qualityOptions.find(([value]) => value === qualityFilter)?.[1] || qualityFilter, onRemove: () => changeQuality("") });
   const focusToggleRef = useRef<HTMLButtonElement>(null);
+  const outlineHost = useRef<HTMLDivElement>(null);
   const restoreFocusToggle = useRef(false);
   const toggleFocused = () => {
     restoreFocusToggle.current = true;
@@ -2036,6 +1967,7 @@ export default function KnowledgePage({
   }, [detailVisible, readerTab, saving, saveState, selectedId, draft, dirty, focused]);
   return (
     <div className="knowledge-hub" data-detail={detailVisible} data-reader-tab={readerTab}>
+      {!mobileFiltersOpen && !error && metadataWarning}
       {error && (
         <div
           className="ui-alert-bad mb-4 flex flex-wrap items-center justify-between gap-3"
@@ -2144,6 +2076,7 @@ export default function KnowledgePage({
               />
             </div>
             <div className="mt-5 space-y-5 pb-2">
+              {metadataWarning}
               <div>
                 <div className="ui-section-kicker mb-2">状态</div>
                 <div className="grid grid-cols-3 gap-2">
@@ -2161,7 +2094,7 @@ export default function KnowledgePage({
                     >
                       <div className="text-xs font-medium">{label}</div>
                       <div className="mt-0.5 font-mono text-sm font-bold">
-                        {status === "all" ? counts.total : counts[status]}
+                        {counts ? status === "all" ? counts.total : counts[status] : "—"}
                       </div>
                     </button>
                   ))}
@@ -2173,7 +2106,7 @@ export default function KnowledgePage({
                   <button
                     type="button"
                     onClick={() => {
-                      afterLibraryOverlayClose.current = () => openSpaceManager(sheetReturnFocusRef.current);
+                      afterLibraryOverlayClose.current = () => openSpaceManager(sheetReturnFocusRef);
                       setMobileFiltersOpen(false);
                     }}
                     className="ui-button-ghost h-11 min-h-11 gap-1 px-1.5 text-[11px] md:h-8 md:min-h-8"
@@ -2312,7 +2245,7 @@ export default function KnowledgePage({
                       <span className="flex items-center justify-between gap-1.5">
                         <span className="truncate">{label}</span>
                         <span className="shrink-0 font-mono text-[11px] opacity-60">
-                          {counts[value]}
+                          {counts?.[value] ?? "—"}
                         </span>
                       </span>
                     </FilterButton>
@@ -2688,7 +2621,7 @@ export default function KnowledgePage({
                 <DropdownMenuItem onSelect={() => { afterLibraryOverlayClose.current = () => openImport(libraryMenuTrigger.current); }}>
                   <Upload size={16} />导入知识
                 </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => { afterLibraryOverlayClose.current = () => openSpaceManager(libraryMenuTrigger.current); }}>
+                <DropdownMenuItem onSelect={() => { afterLibraryOverlayClose.current = () => openSpaceManager(libraryMenuTrigger); }}>
                   <FolderCog size={16} />管理空间
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
@@ -2698,7 +2631,10 @@ export default function KnowledgePage({
           </div>
         }
         lastRead={lastRead}
-        counts={summaryAvailable ? counts : null}
+        counts={counts ?? null}
+        qualityOptions={qualityOptions}
+        onQuality={changeQuality}
+        spacesReady={!!spacesQuery.data}
         cards={sortedCards}
         spaces={projectCounts}
         tags={tagCounts}
@@ -2717,7 +2653,6 @@ export default function KnowledgePage({
         page={page}
         pageCount={pageCount}
         detailVisible={detailVisible}
-        editing={readerTab === "edit"}
         focused={focused}
         onStatus={changeStatus}
         onProject={changeProject}
@@ -2741,9 +2676,12 @@ export default function KnowledgePage({
           void updateStatus(nextKnowledgeCardStatus(card.status), [card.id])
         }
         onDelete={(card) => void deleteCards([card.id])}
+        wide={wide}
+        split={split}
+        onPageIntent={prefetchPage}
         onPage={changePage}
         onNew={startNew}
-        onManageSpaces={() => openSpaceManager()}
+        onManageSpaces={openSpaceManager}
         emptyTitle={emptyStateTitle}
         emptyDescription={emptyStateDescription}
         emptyAction={emptyStateAction}
@@ -2875,6 +2813,7 @@ export default function KnowledgePage({
                 </button>
               </div>
               <div className="kl-detail-tools">
+                <div className="kl-outline" ref={outlineHost} />
                 <span
                   className="kl-save-state"
                   data-quiet={readerTab !== "edit" && !dirty && !saving && saveState !== "error"}
@@ -3060,6 +2999,7 @@ export default function KnowledgePage({
                   {readerTab === "read" && selectedCard && (
                     <KnowledgeReader
                       key={selectedCard.id+selectedCard.updated_at}
+                      outlineHost={outlineHost}
                       onUpdated={card=>{selectCard(card);void loadCards(false,false);}}
                       card={{
                         ...selectedCard,
@@ -3092,6 +3032,7 @@ export default function KnowledgePage({
                   )}
                   {readerTab === "edit" && (
                     <div className="kl-edit knowledge-inspector">
+                      <h1 className="sr-only">{selectedCard ? "编辑知识条目" : "新建知识条目"}</h1>
                       <div className="knowledge-editor-fields grid gap-4">
                         <div>
                           <label
@@ -3174,26 +3115,17 @@ export default function KnowledgePage({
                           >
                             <div className="kl-format">
                               <MarkdownTools editorRef={knowledgeEditorRef} />
-                              <span>{draft.content.replace(/\s/g, "").length} 字</span>
+                              <span>{draftLength} 字</span>
                             </div>
-                            <CodeMirror
+                            <DeferredEditor
+                              editorRef={knowledgeEditorRef}
+                              label="知识条目正文"
                               value={draft.content}
-                              onChange={(value) =>
-                                updateDraft({ content: value })
-                              }
-                              extensions={[markdown(), EditorView.lineWrapping]}
+                              onChange={value => updateDraft({ content: value })}
                               placeholder="写下结论、方法或值得复用的内容，支持 Markdown…"
-                              onCreateEditor={(view) => {
-                                knowledgeEditorRef.current = view;
-                                syncEditorAccessibility();
-                              }}
+                              onReady={syncEditorAccessibility}
                               theme={dark ? "dark" : "light"}
                               minHeight="360px"
-                              basicSetup={{
-                                lineNumbers: false,
-                                foldGutter: false,
-                                highlightActiveLine: false,
-                              }}
                             />
                           </div>
                           <p
@@ -3655,12 +3587,20 @@ export default function KnowledgePage({
                       id="knowledge-review-panel"
                       tabIndex={-1}
                     >
+                      <h1 className="sr-only">复习题与复习历史</h1>
+                      {historyQuery.isError && <InlineError
+                          message={historyQuery.data ? "复习历史刷新失败，当前显示上次读取的数据。" : "暂时无法读取复习历史。"}
+                          onRetry={() => void historyQuery.refetch()} retrying={historyQuery.isFetching}
+                      />}
                       {selectedCard && (
-                        <ReviewItemsPanel
-                          cardId={selectedCard.id}
-                          cardStatus={draft.status}
-                          contentVersion={selectedCard.content_version}
-                        />
+                        <Suspense fallback={<p className="ui-loading" role="status">正在打开复习题…</p>}>
+                          <ReviewItemsPanel
+                            key={selectedCard.id}
+                            cardId={selectedCard.id}
+                            cardStatus={draft.status}
+                            contentVersion={selectedCard.content_version}
+                          />
+                        </Suspense>
                       )}
 
                       {selectedCard &&
@@ -3691,7 +3631,11 @@ export default function KnowledgePage({
                                     天
                                   </span>
                                 </div>
-                                <IntervalChart history={reviewHistory} />
+                                {reviewHistory.length >= 2 && (
+                                  <Suspense fallback={<div className="h-16 ui-skeleton" role="status" aria-label="正在加载复习间隔图" />}>
+                                    <IntervalChart history={reviewHistory} />
+                                  </Suspense>
+                                )}
                               </div>
                             )}
                           </div>
@@ -3765,24 +3709,32 @@ export default function KnowledgePage({
           }}
         />
       )}
-      <SpaceManagerDialog
-        open={spaceManagerOpen}
-        onOpenChange={setSpaceManagerOpen}
-        onSpacesChanged={handleSpacesChanged}
-        returnFocusRef={libraryDialogReturnFocus}
-      />
-      <KnowledgeImportDialog
-        open={importOpen}
-        onOpenChange={setImportOpen}
-        returnFocusRef={libraryDialogReturnFocus}
-        spaces={projectCounts}
-        onImported={handleImported}
-        onOpenSettings={() => {
-          if (typeof window !== "undefined")
-            writeSessionStorage("daily-summary-settings-tab", "ai");
-          onNavigate("settings");
-        }}
-      />
+      {spaceManagerOpen !== null && (
+        <Suspense fallback={<div role="status" className="ui-toast fixed bottom-20 left-1/2 -translate-x-1/2">正在打开空间管理…</div>}>
+          <SpaceManagerDialog
+            open={spaceManagerOpen}
+            onOpenChange={setSpaceManagerOpen}
+            onSpacesChanged={handleSpacesChanged}
+            returnFocusRef={managerTrigger}
+          />
+        </Suspense>
+      )}
+      {importOpen !== null && (
+        <Suspense fallback={<div role="status" className="ui-toast fixed bottom-20 left-1/2 -translate-x-1/2">正在打开导入工具…</div>}>
+          <KnowledgeImportDialog
+            open={importOpen}
+            onOpenChange={setImportOpen}
+            returnFocusRef={libraryDialogReturnFocus}
+            spaces={projectCounts}
+            onImported={handleImported}
+            onOpenSettings={() => {
+              if (typeof window !== "undefined")
+                writeSessionStorage("daily-summary-settings-tab", "ai");
+              onNavigate("settings");
+            }}
+          />
+        </Suspense>
+      )}
       {dialog}
     </div>
   );
@@ -4024,29 +3976,6 @@ function Picker<T extends string>({
           </button>
         )}
       </div>
-    </div>
-  );
-}
-
-function IntervalChart({ history }: { history: api.ReviewHistoryEntry[] }) {
-  if (history.length < 2) return null;
-  const data = history.map((entry, index) => ({
-    index: index + 1,
-    days: entry.interval_days,
-  }));
-  return (
-    <div className="h-16">
-      <ResponsiveContainer width="100%" height="100%">
-        <LineChart data={data} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
-          <Tooltip
-            contentStyle={{ borderRadius: 8, border: "1px solid var(--ui-border)", backgroundColor: "var(--ui-surface-raised)", color: "var(--ui-text)", fontSize: 12 }}
-            labelStyle={{ color: "var(--ui-text-muted)" }}
-            formatter={(value) => [`${Number(value).toFixed(0)} 天`, "间隔"]}
-            labelFormatter={(label) => `第 ${label} 次复习`}
-          />
-          <Line type="monotone" dataKey="days" stroke="var(--ui-accent-solid)" strokeWidth={1.5} dot={{ r: 2 }} />
-        </LineChart>
-      </ResponsiveContainer>
     </div>
   );
 }

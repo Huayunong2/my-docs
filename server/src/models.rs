@@ -509,6 +509,7 @@ pub(crate) struct RestoreBackupResult {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct CreateArticlePayload {
+    pub(crate) expected_revision: Option<String>,
     pub(crate) date: String,
     pub(crate) title: String,
     pub(crate) content: String,
@@ -521,6 +522,7 @@ pub(crate) struct CreateArticlePayload {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct UpdateArticlePayload {
+    pub(crate) expected_revision: Option<String>,
     pub(crate) title: String,
     pub(crate) content: String,
     pub(crate) mood: String,
@@ -609,6 +611,7 @@ pub(crate) struct SearchQuery {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct TodayQuery {
+    pub(crate) known: Option<String>,
     pub(crate) date: String,
 }
 

@@ -10,7 +10,7 @@
       second time before the app theme is applied.
     -->
     <meta name="color-scheme" content="only light" />
-    <meta name="theme-color" content="#eef2f6" />
+    <meta name="theme-color" content="#f7f8fa" />
     <script>
       (() => {
         try {
@@ -22,7 +22,7 @@
           const colorScheme = isDark ? "only dark" : "only light";
           document.documentElement.style.colorScheme = colorScheme;
           document.querySelector('meta[name="color-scheme"]')?.setAttribute("content", colorScheme);
-          document.querySelector('meta[name="theme-color"]')?.setAttribute("content", isDark ? "#11151b" : "#eef2f6");
+          document.querySelector('meta[name="theme-color"]')?.setAttribute("content", isDark ? "#111318" : "#f7f8fa");
           if (accentTheme) document.documentElement.dataset.theme = accentTheme;
         } catch {
           // 隐私模式下存储读取失败时由 React 在挂载后接管主题。

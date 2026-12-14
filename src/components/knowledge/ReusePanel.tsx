@@ -1,8 +1,6 @@
 import { newClientId } from "../../lib/clientId";
 import { Textarea } from "../ui/reading-surface";
 import { SelectField, SelectItem } from "../ui/select";
-import { motion, useReducedMotion } from "framer-motion";
-import { useSimpleDisplay } from "../../lib/simpleDisplay";
 import { Button } from "../ui/button";
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -13,8 +11,6 @@ import "./organize.css";
 
 export default function ReusePanel({ cardId }: { cardId: string }) {
   const client = useQueryClient();
-  const simple=useSimpleDisplay();
-  const reduced=useReducedMotion();
   const [page, setPage] = useState(1);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [editing, setEditing] = useState<api.ReuseEvent | null>(null);
@@ -89,7 +85,7 @@ export default function ReusePanel({ cardId }: { cardId: string }) {
       </div>
 
       {editing && (
-        <motion.div className="ko-reuse-form" initial={simple || reduced ? false : {opacity:0,y:4}} animate={{opacity:1,y:0}} transition={{duration:simple || reduced ? 0 : .18}}>
+        <div className="ko-reuse-form">
           <p role="status"><Check size={15} />{justRecorded ? "已记录一次，可选填使用场景。" : "补充这次复用的使用场景。"}</p>
           <label>
             用于哪个项目
@@ -126,7 +122,7 @@ export default function ReusePanel({ cardId }: { cardId: string }) {
               toast.success("已撤销本次复用");
             })}><Undo2 size={14} />撤销本次</button>
           </div>
-        </motion.div>
+        </div>
       )}
 
       {error && <p className="ui-alert-warn" role="alert">{error}</p>}

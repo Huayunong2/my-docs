@@ -180,6 +180,10 @@ pub(crate) async fn require_api_token(
         .and_then(|v| v.strip_prefix("Bearer "))
         .map(str::trim);
 
+    // Never treat an Agent credential as an owner, even in loopback development mode.
+    if provided.is_some_and(|token| token.starts_with("dsmcp_")) {
+        return Err((StatusCode::UNAUTHORIZED, "Unauthorized".into()));
+    }
     let expected = std::env::var("DAILY_SUMMARY_TOKEN").ok();
     let local_ai_token = std::env::var("DAILY_SUMMARY_LOCAL_AI_TOKEN").ok();
     let bind =
@@ -193,7 +197,9 @@ pub(crate) async fn require_api_token(
         provided,
     )?;
     if authorization == AuthorizationKind::LocalAiTestToken
-        && !local_ai_method_is_read_only(req.method())
+        && (!local_ai_method_is_read_only(req.method())
+            || req.uri().path().starts_with("/agent/")
+            || req.uri().path().starts_with("/api/agent/"))
     {
         return Err((
             StatusCode::FORBIDDEN,

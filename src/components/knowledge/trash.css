@@ -3,7 +3,7 @@
   min-height: 100%;
   width: 100%;
   background: var(--ui-surface);
-  padding: 18px clamp(16px, 3vw, 46px) 90px;
+  padding: var(--workspace-top) var(--workspace-gutter) 32px;
   container: trash / inline-size;
 }
 .kt > * { max-width: 1040px; margin-inline: auto; }
@@ -14,7 +14,7 @@
 }
 .kt header, .kt-batch { justify-content: space-between; }
 .kt header a { margin-left: -10px; }
-.kt h1 { margin-top: 16px; font-size: 27px; font-weight: 700; }
+.kt h1 { margin-top: 16px; font-size: var(--workspace-title); font-weight: 700; }
 .kt h1 span { font-size: 16px; color: var(--ui-text-subtle); vertical-align: middle; }
 .kt > p { color: var(--ui-text-subtle); font-size: 14px; margin-block: 6px 24px; line-height: 1.7; }
 .kt-tools { margin-bottom: 18px; flex-wrap: wrap; }
@@ -44,6 +44,9 @@
 .kt-search:focus-within { outline: 2px solid var(--ui-focus); }
 .kt-tools [role="combobox"] { width: 130px; min-height: 44px; }
 .kt-batch { border-block: var(--kt-rule); min-height: 58px; padding-inline: 14px; font-size: 13px; color: var(--ui-text-subtle); }
+.kt-batch { position: sticky; top: 0; z-index: 2; background: var(--ui-surface); flex-wrap: wrap; }
+.kt-batch:has(:checked) { background: var(--ui-surface-selected); border-color: var(--ui-selected-border); }
+.kt :is(article, .kt-preview, .kt-title) { scroll-margin-top: 68px; }
 .kt label { cursor: pointer; min-height: 44px; gap: 16px; color: var(--ui-text); }
 .kt article {
   display: grid;
@@ -65,7 +68,11 @@
 .kt-labels span:first-child { color: var(--ui-accent-text); }
 .kt-content > p { margin-block: 9px; line-height: 1.75; font-size: 14px; color: var(--ui-text-muted); }
 .kt-preview { margin-block: 14px; padding: 16px; background: var(--ui-surface-soft); border-radius: 12px; overflow: auto; max-height: 52dvh; }
-.kt footer { justify-content: center; margin-top: 20px; font-size: 13px; }
+.kt footer { justify-content: center; margin-top: 20px; font-size: 13px; flex-wrap: wrap; }
+@media (prefers-reduced-motion: no-preference) {
+  .kt-title svg { transition: transform var(--ui-motion-standard) var(--ui-motion-ease); }
+  .kt article { transition: background-color var(--ui-motion-fast); }
+}
 @container trash (max-width: 540px) {
   .kt .kt-tools { gap: 8px; }
   .kt-search { min-width: 100%; }
@@ -78,4 +85,6 @@
   .kt-title { font-size: 16px; padding-block: 7px; }
   .kt-meta { margin-top: 4px; }
   .kt .kt-preview { padding: 10px; }
+  .kt .kt-batch .workbench-button, .kt footer .workbench-button { padding-inline: 9px; }
+  .kt footer { gap: 5px; font-size: 12px; }
 }

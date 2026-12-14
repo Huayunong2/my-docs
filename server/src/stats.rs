@@ -31,7 +31,7 @@ pub(crate) async fn get_stats_overview(
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         let articles = db
             .articles()
-            .full_between(&q.from, &q.to)
+            .stats_between(&q.from, &q.to)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
         let mut exemptions = db
@@ -117,7 +117,7 @@ pub(crate) async fn get_month_stats(
             .to_string();
         let rows = db
             .articles()
-            .full_between(&from, &last)
+            .stats_between(&from, &last)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
         let exemptions = db

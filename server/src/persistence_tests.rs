@@ -204,6 +204,159 @@ async fn knowledge_label_request_accepts_repeated_ids() {
 }
 
 #[test]
+fn stats_rows_only_include_active_records_inside_the_period() {
+    let mut db = Database::new_in_memory().unwrap();
+    for day in 1..=4 {
+        let saved = db
+            .articles()
+            .save(ArticleDraft {
+                date: format!("2026-03-{day:02}"),
+                title: format!("标题 {day}"),
+                content: "正文".repeat(1000),
+                mood: "专注".into(),
+                tags: vec![],
+                spaces: vec!["写作".into()],
+            })
+            .unwrap();
+        if day == 3 {
+            db.articles().delete(&saved.id).unwrap();
+        }
+    }
+    let period = db
+        .articles()
+        .stats_between("2026-03-02", "2026-03-04")
+        .unwrap();
+    assert_eq!(period.len(), 2);
+    assert_eq!(period[0].date, "2026-03-02");
+    assert_eq!(period[0].word_count, 2000);
+    assert_eq!(period[1].title, "标题 4");
+    assert_eq!(period[1].mood, "专注");
+    assert_eq!(
+        db.articles()
+            .find_by_id(&period[1].id)
+            .unwrap()
+            .unwrap()
+            .spaces,
+        ["写作"]
+    );
+}
+
+#[test]
+fn article_search_shows_context_and_accepts_literal_technical_terms() {
+    let mut db = Database::new_in_memory().unwrap();
+    db.articles()
+        .save(ArticleDraft {
+            date: "2026-06-08".into(),
+            title: "系统记录".into(),
+            content: format!(
+                "{}\r\n📝 Rust-Analyzer 检查 OR 查询。{}",
+                "记录。".repeat(1000),
+                "补充说明。".repeat(200)
+            ),
+            mood: String::new(),
+            tags: vec![],
+            spaces: vec!["开发".into()],
+        })
+        .unwrap();
+    for query in [
+        "Analyzer",
+        "rust-analyzer",
+        "OR",
+        "Rust AND Analyzer",
+        "检查",
+    ] {
+        let hits = db.articles().search(query).unwrap();
+        assert_eq!(hits.len(), 1, "{query}");
+        let hit = &hits[0];
+        assert!(
+            hit.preview.contains("📝 Rust-Analyzer 检查 OR 查询"),
+            "{query}"
+        );
+        assert!(hit.preview.chars().count() <= 123);
+        assert!(!hit.preview.contains(['\r', '\n']));
+        assert_eq!(hit.spaces, ["开发"]);
+    }
+    assert!(db.articles().search("---").unwrap().is_empty());
+    assert!(db
+        .articles()
+        .search("Rust NOT Analyzer")
+        .unwrap()
+        .is_empty());
+    assert!(!db.articles().list_page(1, 20).unwrap().items[0]
+        .preview
+        .contains("Analyzer"));
+}
+
+#[test]
+fn article_search_finds_words_inside_chinese_text_and_keeps_code_punctuation() {
+    let mut db = Database::new_in_memory().unwrap();
+    for (day, title, note) in [
+        (
+            1,
+            "复习内存管理方法",
+            "分析资源生命周期以及 C++ 中文档_索引与进度50%",
+        ),
+        (2, "内存图", "仅包含 C 和 C# 以及文档与索引和进度500"),
+        (3, "已移除的内存条目", "生命周期与 C++"),
+    ] {
+        let record = db
+            .articles()
+            .save(ArticleDraft {
+                date: format!("2026-04-{day:02}"),
+                title: title.into(),
+                content: format!("{}{}", "背景。".repeat(1000), note),
+                mood: String::new(),
+                tags: vec![],
+                spaces: vec![],
+            })
+            .unwrap();
+        if day == 3 {
+            db.articles().delete(&record.id).unwrap();
+        }
+    }
+    let titles: Vec<_> = db
+        .articles()
+        .search("内存")
+        .unwrap()
+        .into_iter()
+        .map(|record| record.title)
+        .collect();
+    assert_eq!(titles, ["内存图", "复习内存管理方法"]);
+    for term in ["生命周期", "生命", "c++", "文档_索引", "50%"] {
+        let matches = db.articles().search(term).unwrap();
+        assert_eq!(matches.len(), 1, "{term}");
+        assert_eq!(matches[0].date, "2026-04-01");
+        assert!(matches[0].preview.contains("生命周期"), "{term}");
+    }
+}
+
+#[test]
+fn history_and_archive_show_the_same_120_character_preview() {
+    let mut db = Database::new_in_memory().unwrap();
+    let prefix = "知".repeat(119);
+    for (day, suffix) in [(1, ""), (2, "完整正文")] {
+        db.articles()
+            .save(ArticleDraft {
+                date: format!("2026-03-{day:02}"),
+                title: "摘要".into(),
+                content: format!("{prefix}\r\n📝{suffix}"),
+                mood: String::new(),
+                tags: vec![],
+                spaces: vec!["写作".into()],
+            })
+            .unwrap();
+    }
+    for rows in [
+        db.articles().list_page(1, 2).unwrap().items,
+        db.articles().summaries_by_month(2026, 3).unwrap(),
+    ] {
+        assert_eq!(rows[0].preview, format!("{prefix}📝..."));
+        assert_eq!(rows[1].preview, format!("{prefix}📝"));
+        assert_eq!(rows[0].spaces, ["写作"]);
+    }
+}
+
+#[test]
 fn daily_record_listing_and_trash_are_paginated_and_reversible() {
     let mut db = Database::new_in_memory().expect("in-memory database");
     let first = db
@@ -1170,6 +1323,35 @@ fn knowledge_summary_counts_active_statuses_and_excludes_trash() {
     assert_eq!(summary.outdated, 1);
 }
 
+#[tokio::test]
+async fn workspace_tags_count_active_entries_and_sort_ties_by_name() {
+    use axum::extract::State;
+    use std::sync::{Arc, Mutex};
+
+    let mut db = Database::new_in_memory().unwrap();
+    for (status, tags) in [
+        ("confirmed", vec!["Rust", "中文"]),
+        ("draft", vec!["Rust", "C++"]),
+        ("outdated", vec!["已过时"]),
+    ] {
+        let mut card = card_draft(status);
+        card.tags = tags.into_iter().map(String::from).collect();
+        db.knowledge().save(card).unwrap();
+    }
+    let deleted = db.knowledge().save(card_draft("confirmed")).unwrap();
+    db.knowledge().delete(&deleted.id).unwrap();
+    let tags = crate::knowledge::list_tags(State(Arc::new(Mutex::new(db))))
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(
+        tags.iter()
+            .map(|t| (t.tag.as_str(), t.count))
+            .collect::<Vec<_>>(),
+        [("Rust", 2), ("C++", 1), ("中文", 1), ("已过时", 1)]
+    );
+}
+
 #[test]
 fn batch_can_remove_tags_case_insensitively() {
     let mut db = Database::new_in_memory().expect("in-memory database");
@@ -1354,6 +1536,37 @@ fn soft_deleted_cards_keep_review_data_and_related_links_until_restore() {
     assert!(db.knowledge().find(&target.id).unwrap().is_some());
     let linked = db.knowledge().find(&linked.id).unwrap().unwrap();
     assert_eq!(linked.related_ids, vec![target.id, keeper.id]);
+}
+
+#[test]
+fn knowledge_search_distinguishes_code_names_with_punctuation() {
+    let mut db = Database::new_in_memory().unwrap();
+    for text in ["C++", "C#", "C"] {
+        let mut note = card_draft("confirmed");
+        note.title = text.into();
+        note.content = "示例".into();
+        note.source_excerpt.clear();
+        db.knowledge().save(note).unwrap();
+    }
+    for query in ["C++", "C#"] {
+        let (items, count) = db
+            .knowledge()
+            .query_page(KnowledgePageQuery {
+                query,
+                card_type: None,
+                status: None,
+                usage: None,
+                tag: None,
+                project: None,
+                quality: None,
+                sort: "updated",
+                page: 1,
+                page_size: 24,
+            })
+            .unwrap();
+        assert_eq!(count, 1, "{query}");
+        assert_eq!(items[0].title, query);
+    }
 }
 
 #[test]
@@ -1697,6 +1910,47 @@ fn batch_confirmation_accepts_manual_excerpts_and_source_free_cards() {
 }
 
 #[test]
+fn review_session_preserves_multiple_questions_and_both_directions_of_a_link() {
+    let mut db = Database::new_in_memory().unwrap();
+    let first = db.knowledge().save(card_draft("confirmed")).unwrap();
+    let mut linked = card_draft("confirmed");
+    linked.title = "关联条目".into();
+    linked.related_ids = vec![first.id.clone()];
+    let second = db.knowledge().save(linked).unwrap();
+    db.knowledge()
+        .create_review_item(
+            &first.id,
+            ReviewItemDraft {
+                item_type: "basic".into(),
+                status: "active".into(),
+                prompt: "另一个问题".into(),
+                answer: "答案".into(),
+                hint: String::new(),
+            },
+        )
+        .unwrap()
+        .unwrap();
+    let (queue, stats) = db.knowledge().review_session(20, "2026-07-16").unwrap();
+    assert_eq!(stats.new_cards, 3);
+    assert_eq!(stats.total_confirmed, 2);
+    assert_eq!(queue.len(), 3);
+    let first_items = queue
+        .iter()
+        .filter(|item| item.knowledge_card_id == first.id)
+        .collect::<Vec<_>>();
+    assert_eq!(first_items.len(), 2);
+    assert!(first_items
+        .iter()
+        .all(|item| item.related_ids == std::slice::from_ref(&second.id)));
+    assert!(queue
+        .iter()
+        .any(|item| item.knowledge_card_id == second.id && item.related_ids == [first.id.clone()]));
+    let (limited, stats) = db.knowledge().review_session(1, "2026-07-16").unwrap();
+    assert_eq!(limited.len(), 1);
+    assert_eq!(stats.due, 3);
+}
+
+#[test]
 fn review_items_are_atomic_questions_and_track_content_versions() {
     let mut db = Database::new_in_memory().expect("in-memory database");
     let card = db
@@ -1970,7 +2224,9 @@ fn portable_archive_preserves_spaces_and_multiple_review_items() {
         .portable_archive()
         .export_json()
         .expect("export archive");
-    assert_eq!(archive["version"], json!(4));
+    // V5 carries the space identity and review history in addition to v4 icons.
+    assert_eq!(archive["version"], json!(5));
+    assert_eq!(archive["workspace"]["spaces"][0]["name"], "C++");
     assert_eq!(archive["space_icons"]["C++"], "code");
     assert_eq!(archive["articles"][0]["spaces"], json!(["C++"]));
     assert_eq!(archive["review_items"].as_array().unwrap().len(), 2);

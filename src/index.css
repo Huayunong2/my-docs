@@ -82,21 +82,21 @@
   --color-accent: #10b981;
   --color-accent-hover: #059669;
   --color-accent-light: rgba(16, 185, 129, 0.08);
-  --ui-accent-text: #047857;
+  --ui-accent-text: #056446;
   --ui-accent-solid: #047857;
 }
 :root[data-theme="rose"] {
   --color-accent: #f43f5e;
   --color-accent-hover: #e11d48;
   --color-accent-light: rgba(244, 63, 94, 0.08);
-  --ui-accent-text: #be123c;
+  --ui-accent-text: #ab1035;
   --ui-accent-solid: #be123c;
 }
 :root[data-theme="cyan"] {
   --color-accent: #06b6d4;
   --color-accent-hover: #0891b2;
   --color-accent-light: rgba(6, 182, 212, 0.08);
-  --ui-accent-text: #0e7490;
+  --ui-accent-text: #075e76;
   --ui-accent-solid: #0e7490;
 }
 
@@ -115,28 +115,28 @@
   --ui-motion-ease: cubic-bezier(0.2, 0.7, 0.2, 1);
   --ui-canvas: #f7f8fa;
   --ui-surface: #ffffff;
-  --ui-surface-subtle: #f1f3f6;
+  --ui-surface-subtle: #f4f6fa;
   --ui-surface-soft: #f7f8fa;
   --ui-surface-raised: #ffffff;
-  --ui-surface-inset: #f1f3f6;
-  --ui-surface-hover: #e9edf2;
+  --ui-surface-inset: #eff2f7;
+  --ui-surface-hover: #edf1f7;
   --ui-surface-selected: color-mix(in srgb, var(--color-accent) 10%, #ffffff);
-  --ui-border: #e1e5eb;
-  --ui-border-strong: #b7bfcb;
-  --ui-selected-border: color-mix(in srgb, var(--color-accent) 28%, transparent);
-  --ui-accent-text: #4f46e5;
-  --ui-accent-solid: #4f46e5;
-  --ui-focus: var(--ui-accent-solid);
-  --ui-text: #20242c;
-  --ui-text-muted: #596372;
-  --ui-text-subtle: #596372;
+  --ui-border: #e0e6ef;
+  --ui-border-strong: #aeb9ca;
+  --ui-selected-border: color-mix(in srgb, var(--color-accent) 38%, var(--ui-border));
+  --ui-accent-text: #413aca;
+  --ui-accent-solid: #5046df;
+  --ui-focus: var(--ui-accent-text);
+  --ui-text: #192339;
+  --ui-text-muted: #45536a;
+  --ui-text-subtle: #57667b;
   --ui-text-disabled: #a0adbb;
   --ui-code-surface: #f6f8fb;
   --ui-code-text: #1f2937;
-  --ui-code-comment: #64748b;
+  --ui-code-comment: #52647c;
   --ui-code-keyword: #7c3aed;
   --ui-code-string: #0f766e;
-  --ui-code-number: #b45309;
+  --ui-code-number: #99460b;
   --ui-code-title: #1d4ed8;
   --ui-code-built-in: #0369a1;
   --ui-code-meta: #9f1239;
@@ -147,7 +147,7 @@
   --ui-shadow-panel: 0 1px 2px rgba(15, 23, 42, 0.05), 0 8px 24px rgba(15, 23, 42, 0.06);
   --ui-shadow-hover: 0 1px 2px rgba(15, 23, 42, 0.07), 0 10px 28px rgba(15, 23, 42, 0.1);
   --ui-shadow-raised: 0 1px 2px rgba(15, 23, 42, 0.1), 0 12px 32px rgba(15, 23, 42, 0.14);
-  --ui-shadow-mobile-nav: 0 -10px 32px rgba(15, 23, 42, 0.08);
+  --ui-shadow-mobile-nav: 0 -2px 12px rgba(24, 35, 55, 0.04);
   --ui-skeleton: #e7ebf0;
   --ui-skeleton-highlight: rgba(255, 255, 255, 0.72);
   --ui-success-surface: #ecfdf3;
@@ -157,12 +157,12 @@
   --ui-success-action-hover: #065f38;
   --ui-warning-surface: #fffaeb;
   --ui-warning-border: #f8d48b;
-  --ui-warning-text: #a15c00;
+  --ui-warning-text: #905100;
   --ui-warning-action: #a15c00;
   --ui-warning-action-hover: #854d00;
   --ui-danger-surface: #fff1f1;
   --ui-danger-border: #f5c2c7;
-  --ui-danger-text: #c4323f;
+  --ui-danger-text: #af2432;
   --ui-danger-action: #b42318;
   --ui-danger-action-hover: #912018;
   --ui-info-surface: #eff8ff;
@@ -171,7 +171,12 @@
   --ui-info-action: #175cd3;
   --ui-info-action-hover: #124eae;
   --ui-radius-panel: 12px;
-  --ui-sidebar-surface: #f2f4f7;
+  --ui-radius-control: 9px;
+  --ui-radius-field: 9px;
+  --ui-control-height: 44px;
+  --ui-hit-accent: color-mix(in srgb, var(--ui-accent-solid) 6%, var(--ui-surface));
+  --ui-ring: 0 0 0 3px color-mix(in srgb, var(--ui-accent-text) 14%, transparent);
+  --ui-sidebar-surface: #f3f5fa;
 }
 
 .dark {
@@ -182,14 +187,14 @@
   --ui-surface-raised: #22262e;
   --ui-surface-inset: #14171c;
   --ui-surface-hover: #2b303a;
-  --ui-surface-selected: var(--color-accent-light);
+  --ui-surface-selected: color-mix(in srgb, var(--color-accent) 16%, var(--ui-surface));
   --ui-border: #303640;
   --ui-border-strong: #535d6c;
   --ui-selected-border: color-mix(in srgb, var(--color-accent) 34%, transparent);
-  --ui-focus: var(--ui-accent-solid);
+  --ui-focus: var(--ui-accent-text);
   --ui-text: #edf0f5;
-  --ui-text-muted: #abb4c2;
-  --ui-text-subtle: #abb4c2;
+  --ui-text-muted: #c4cbd7;
+  --ui-text-subtle: #aab6c9;
   --ui-text-disabled: #626c7a;
   --ui-code-surface: #121820;
   --ui-code-text: #e5edf7;
@@ -258,6 +263,15 @@
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
     -webkit-tap-highlight-color: transparent;
+  }
+
+  ::selection {
+    color: var(--ui-text);
+    background-color: color-mix(in srgb, var(--color-accent) 22%, var(--ui-surface));
+  }
+
+  :where(button, a, summary, [role="button"]) {
+    touch-action: manipulation;
   }
 
   :where(button, input, select, textarea) {

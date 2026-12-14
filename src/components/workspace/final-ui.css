@@ -72,7 +72,6 @@
 .shell-command kbd {
   font: 10px var(--font-sans);
   white-space: nowrap;
-  opacity: 0.8;
 }
 .shell-navigation {
   flex: 1;

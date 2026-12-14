@@ -42,3 +42,12 @@ export function isInteractionBlocked(
     )
   );
 }
+
+export function prefersReducedMotion() {
+  return document.documentElement.dataset.simpleDisplay === "true" ||
+    matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+export function scrollBehavior(): ScrollBehavior {
+  return prefersReducedMotion() ? "instant" : "smooth";
+}

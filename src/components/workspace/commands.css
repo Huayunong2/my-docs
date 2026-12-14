@@ -25,12 +25,15 @@
 .cmd-panel .ui-command-item > :last-child { margin-left: auto; flex-shrink: 0; }
 .cmd-panel kbd { color: var(--ui-text-subtle); font-family: inherit; font-size: 12px; }
 .cmd-panel [data-selected="false"] .cmd-enter { visibility: hidden; }
-.cmd-panel .cmd-full-search { position: sticky; bottom: 0; background: var(--ui-surface-raised); }
+.cmd-panel .cmd-full-search { position: sticky; bottom: 0; background: var(--ui-surface-raised); border: 1px solid var(--ui-border); margin-top:8px; }
+.cmd-panel .ui-command-item[data-selected="true"] { color:var(--ui-accent-text); background:var(--ui-surface-selected); }
+.cmd-panel .ui-command-item svg { flex:none; }
+.cmd-panel .ui-command-item[data-selected="true"] kbd { color:inherit; }
 .cmd-panel .cmd-full-search span { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
 .cmd-panel footer { min-height: 42px; font-size: 12px; color: var(--ui-text-subtle); background: var(--ui-surface-soft); border-top: 1px solid var(--ui-border); }
 @media (max-width: 767px) {
   .ui-modal-surface.cmd-panel { top: max(12px, env(safe-area-inset-top)); }
-  .cmd-panel footer { display: none; }
+  .cmd-panel footer, .cmd-panel kbd { display: none; }
   .cmd-panel .ui-command-item { min-height: 46px; }
   .cmd-panel [cmdk-list] { max-height: min(48dvh, 420px); }
 }

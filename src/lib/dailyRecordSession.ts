@@ -11,8 +11,8 @@ export interface DailyRecordDraft {
 }
 
 export interface DailyRecordPort {
-  create(draft: DailyRecordDraft): Promise<Article>;
-  update(id: string, draft: Omit<DailyRecordDraft, "date">): Promise<Article>;
+  create(draft: DailyRecordDraft & { expected_revision?: string }): Promise<Article>;
+  update(id: string, draft: Omit<DailyRecordDraft, "date"> & { expected_revision?: string }): Promise<Article>;
 }
 
 export type SaveResult =
@@ -85,13 +85,14 @@ export class DailyRecordSession {
     try {
       article = existing
         ? await this.port.update(existing.id, {
+            expected_revision: existing.revision,
             title: draft.title,
             content: draft.content,
             mood: draft.mood,
             tags: draft.tags,
             spaces: draft.spaces || [],
           })
-        : await this.port.create(draft);
+        : await this.port.create({...draft, expected_revision: 'absent'});
     } catch (error) {
       releaseSave();
       if (isStale()) return { applied: false, article: null };
@@ -99,7 +100,11 @@ export class DailyRecordSession {
     }
     releaseSave();
     const applied = !isStale();
-    if (!applied) return { applied: false, article: null };
+    if (!applied) {
+      // Keep the next queued save conditional on our own latest write.
+      if (article.revision && generation === this.generation) this.article = article;
+      return { applied: false, article: null };
+    }
     this.article = article;
     return { applied: true, article };
   }

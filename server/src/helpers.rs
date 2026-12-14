@@ -7,18 +7,38 @@ use std::path::PathBuf;
 // ── Helpers ─────────────────────────────────────────
 
 pub(crate) fn preview(content: &str, max_len: usize) -> String {
-    let plain: String = content
-        .chars()
-        .filter(|c| *c != '\n' && *c != '\r')
-        .collect();
-    if plain.chars().count() > max_len {
-        format!("{}...", plain.chars().take(max_len).collect::<String>())
+    let mut chars = content.chars().filter(|c| !matches!(*c, '\n' | '\r'));
+    let mut plain: String = chars.by_ref().take(max_len).collect();
+    if chars.next().is_some() {
+        plain.push_str("...");
     } else if plain.is_empty() {
-        String::from("(空内容)")
-    } else {
-        plain
+        plain.push_str("(空内容)");
+    }
+    plain
+}
+/// Locate the user's phrase before shortening. ASCII case folding keeps byte offsets valid.
+pub(crate) fn search_preview(content: &str, query: &str, first_term: &str) -> String {
+    let hit = content
+        .find(query)
+        .or_else(|| content.find(first_term))
+        .or_else(|| {
+            first_term
+                .bytes()
+                .any(|b| b.is_ascii_alphabetic())
+                .then(|| {
+                    content
+                        .to_ascii_lowercase()
+                        .find(&first_term.to_ascii_lowercase())
+                })
+                .flatten()
+        });
+    let start = hit.and_then(|at| content[..at].char_indices().rev().nth(27));
+    match start {
+        Some((offset, _)) if offset > 0 => format!("…{}", preview(&content[offset..], 119)),
+        _ => preview(content, 120),
     }
 }
+
 pub(crate) fn data_dir() -> PathBuf {
     #[cfg(target_os = "linux")]
     {

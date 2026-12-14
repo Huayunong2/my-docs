@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Dialog from "@radix-ui/react-dialog";
 import { X, RefreshCw } from "lucide-react";
@@ -6,9 +6,12 @@ import { Link } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { copyText } from "../../lib/clipboard";
 import * as api from "../../lib/api";
-import MarkdownContent from "../MarkdownContent";
-import CandidateOrganizer, { type OrganizerDraft } from "../knowledge/CandidateOrganizer";
+import { useMobileLayout } from "../../lib/useMobileLayout";
+import MarkdownContent from "./DeferredMarkdown";
+import type { OrganizerDraft } from "../knowledge/CandidateOrganizer";
 import "../knowledge/organize.css";
+
+const CandidateOrganizer = lazy(() => import("../knowledge/CandidateOrganizer"));
 
 interface CandidateQueue {
   candidates: api.KnowledgeCardCandidate[];
@@ -48,15 +51,11 @@ const statusNames: Record<string, string> = {
   cancelled: "已取消",
 };
 
+const createdFormat = new Intl.DateTimeFormat("zh-CN", {
+  month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
+});
 function createdLabel(unix?: number) {
-  return unix
-    ? new Date(unix * 1000).toLocaleString("zh-CN", {
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-      })
-    : "时间未提供";
+  return unix ? createdFormat.format(unix * 1000) : "时间未提供";
 }
 
 export default function AiTaskTray({
@@ -70,26 +69,47 @@ export default function AiTaskTray({
   onRunningCountChange: (count: number) => void;
   returnFocus: { current: HTMLElement | null };
 }) {
-  const [mobile, setMobile] = useState(() => matchMedia("(max-width: 767px)").matches);
-  const [viewportHeight, setViewportHeight] = useState(() => window.visualViewport?.height || innerHeight);
-  const [viewportBottom, setViewportBottom] = useState(0);
-  useEffect(() => {
-    const media = matchMedia("(max-width: 767px)");
+  const mobile = useMobileLayout();
+  const [{ height: viewportHeight, width: viewportWidth, bottom: viewportBottom }, setViewport] =
+    useState({ height: innerHeight, width: innerWidth, bottom: 0 });
+  useLayoutEffect(() => {
+    if (!open) return;
+    const viewport = window.visualViewport;
     const update = () => {
-      const viewport = window.visualViewport;
-      setMobile(media.matches);
-      setViewportHeight(viewport?.height || innerHeight);
-      setViewportBottom(viewport ? Math.max(0, innerHeight - viewport.height - viewport.offsetTop) : 0);
+      const height = viewport?.height || innerHeight;
+      const width = innerWidth;
+      const bottom = Math.max(0, innerHeight - height - (viewport?.offsetTop ?? 0));
+      setViewport(previous => height === previous.height && width === previous.width && bottom === previous.bottom
+        ? previous : { height, width, bottom });
     };
-    media.addEventListener("change", update);
-    window.visualViewport?.addEventListener("resize", update);
-    window.visualViewport?.addEventListener("scroll", update);
+    viewport?.addEventListener("resize", update);
+    viewport?.addEventListener("scroll", update);
     window.addEventListener("resize", update);
     update();
-    return () => { media.removeEventListener("change", update); window.visualViewport?.removeEventListener("resize", update); window.visualViewport?.removeEventListener("scroll", update); window.removeEventListener("resize", update); };
-  }, []);
+    return () => {
+      viewport?.removeEventListener("resize", update);
+      viewport?.removeEventListener("scroll", update);
+      window.removeEventListener("resize", update);
+    };
+  }, [open]);
   const [filter, setFilter] = useState<"all" | "active" | "retry">("all");
   const [selected, setSelected] = useState<string | null>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const back = useRef<HTMLButtonElement>(null);
+  const listPosition = useRef<{ entry: HTMLButtonElement; top: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!open || !body.current || !listPosition.current) return;
+    if (selected) {
+      body.current.scrollTop = 0;
+      if (mobile) back.current?.focus({ preventScroll: true });
+    } else {
+      const { entry, top } = listPosition.current;
+      body.current.scrollTop = top;
+      if (entry.isConnected) entry.focus({ preventScroll: true });
+      else body.current.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus();
+      listPosition.current = null;
+    }
+  }, [selected, open, mobile]);
   const [queues, setQueues] = useState<Record<string, CandidateQueue>>({});
   const server = api.getServerUrl();
   const queueKey = `${server}:${selected}`;
@@ -103,16 +123,26 @@ export default function AiTaskTray({
   const wasOpen = useRef(open);
   const client = useQueryClient();
   const query = useQuery({
-    queryKey: ["aiTasks", api.getServerUrl()],
-    queryFn: api.listAiTasks,
-    refetchInterval: (state) => open || state.state.data?.some(isActive) ? 1500 : false,
+    queryKey: ["aiTasks", server],
+    queryFn: ({ signal }) => api.listAiTasks({ signal }),
+    refetchInterval: ({ state }) => state.data?.some(isActive) ? 1500 : open ? 15_000 : false,
   });
+  const tasks = query.data ?? [];
+  const summary = tasks.find(item => item.id === selected);
   const detail = useQuery({
-    queryKey: ["aiTask", api.getServerUrl(), selected],
-    queryFn: () => api.getAiTask(selected!),
+    queryKey: ["aiTask", server, selected],
+    queryFn: ({ signal }) => api.getAiTask(selected!, false, { signal }),
     enabled: open && !!selected,
-    refetchInterval: (state) => open && state.state.data && isActive(state.state.data) ? 1500 : false,
+    // The list already reports progress. Fall back to a slow read for partial results
+    // that don't change the rounded percentage.
+    refetchInterval: ({ state }) => open && state.data && isActive(state.data) ? 10_000 : false,
   });
+  useEffect(() => {
+    if (!open || !detail.data || !isActive(detail.data) || !summary) return;
+    if (!isActive(summary) || summary.progress_percent > detail.data.progress_percent) {
+      void detail.refetch({ cancelRefetch: false });
+    }
+  }, [open, summary, detail.data, detail.refetch]);
 
   useEffect(() => {
     const update = () => void query.refetch();
@@ -127,14 +157,15 @@ export default function AiTaskTray({
     }));
     setQueues(current => {
       const queue = current[queueKey] || emptyQueue;
-      const added = incoming.filter((card: api.KnowledgeCardCandidate) => !queue.keys.includes(card.candidate_key!));
+      const known = new Set(queue.keys);
+      const added = incoming.filter((card: api.KnowledgeCardCandidate) => !known.has(card.candidate_key!));
       if (!added.length) return current;
       return { ...current, [queueKey]: { ...queue, candidates: [...queue.candidates, ...added], keys: [...queue.keys, ...added.map((card: api.KnowledgeCardCandidate) => card.candidate_key!)] } };
     });
   }, [selected, detail.data, queueKey]);
 
-  const tasks = query.data ?? [];
-  const task = detail.data || tasks.find((item) => item.id === selected);
+  const task = detail.data || summary;
+  const panelHeight = selected ? 660 : tasks.length > 2 ? 520 : 360;
   const activeTasks = tasks.filter(isActive);
   const retryTasks = tasks.filter(canRetry);
   const running = activeTasks.length;
@@ -150,20 +181,21 @@ export default function AiTaskTray({
   useEffect(() => { onRunningCountChange(running); }, [running, onRunningCountChange]);
   useLayoutEffect(() => {
     if (wasOpen.current && !open) restoreTaskFocus(returnFocus.current);
+    if (!wasOpen.current && open) void query.refetch({ cancelRefetch: false });
     wasOpen.current = open;
-  }, [open, returnFocus]);
-  useEffect(() => {
+  }, [open, returnFocus, query.refetch]);
+  useLayoutEffect(() => {
     if (!open || mobile) return;
     const anchor = returnFocus.current || document.getElementById("ai-task-launcher");
     if (!anchor) return;
     const rect = anchor.getBoundingClientRect();
-    const width = Math.min(452, innerWidth - 24);
-    const height = Math.min(selected ? 660 : 520, innerHeight - 24);
-    const left = Math.min(Math.max(rect.left + rect.width / 2 < innerWidth / 2 ? rect.left : rect.right - width, 12), Math.max(12, innerWidth - width - 12));
+    const width = Math.min(452, viewportWidth - 24);
+    const height = Math.min(panelHeight, viewportHeight - 24);
+    const left = Math.min(Math.max(rect.left + rect.width / 2 < viewportWidth / 2 ? rect.left : rect.right - width, 12), Math.max(12, viewportWidth - width - 12));
     const below = rect.bottom + 12;
-    const top = below + height <= innerHeight - 12 ? below : Math.max(12, rect.top - height - 12);
+    const top = below + height <= viewportHeight - 12 ? below : Math.max(12, rect.top - height - 12);
     setPopover({ left, top });
-  }, [open, selected, mobile, viewportHeight, returnFocus]);
+  }, [open, panelHeight, mobile, viewportHeight, viewportWidth, returnFocus]);
 
   const runAction = async (action: () => Promise<unknown>) => {
     if (actionLock.current) return;
@@ -194,7 +226,7 @@ export default function AiTaskTray({
           data-expanded={!!selected}
           aria-describedby="ai-task-description"
           id="ai-task-panel"
-          style={{ left: popover.left, top: popover.top, "--ko-viewport-height": `${viewportHeight}px`, "--ko-viewport-bottom": `${viewportBottom}px` } as CSSProperties}
+          style={{ left: popover.left, top: popover.top, "--ko-panel-height": `${panelHeight}px`, "--ko-viewport-height": `${viewportHeight}px`, "--ko-viewport-bottom": `${viewportBottom}px` } as CSSProperties}
           onInteractOutside={(event) => {
             if (event.target instanceof Element && event.target.closest("#ai-task-launcher")) {
               event.preventDefault();
@@ -219,24 +251,25 @@ export default function AiTaskTray({
             </Dialog.Close>
           </header>
 
-          <section className="ko-usage-overview" aria-label="最近保留的 AI 用量">
+          {query.data && <section className="ko-usage-overview" aria-label="最近保留的 AI 用量">
             <div><span>进行中</span><strong>{running}</strong></div>
             <div><span>输入 token</span><strong>{tokenTotal(inputTokens)}</strong></div>
             <div><span>输出 token</span><strong>{tokenTotal(outputTokens)}</strong></div>
             <div><span>费用估算（CNY）</span><strong>{pricedTasks.length ? `¥${estimatedCost.toFixed(4)}${pricedTasks.length < tasks.length ? "+" : ""}` : !tasks.length ? "—" : missingPrice ? "未设置单价" : "未返回"}</strong></div>
             <p>{tasks.length ? `${tasks.length} 个任务（最近一小时）` : "尚无 AI 任务"}{incompleteUsage ? " · 有任务用量未返回完整" : ""}{missingPrice ? " · 部分模型未设置单价" : ""}</p>
-          </section>
+          </section>}
 
-          <div className="ko-task-body">
-            {query.isError ? (
-              <button className="ui-button-secondary" onClick={() => void query.refetch()}>读取任务失败，重试</button>
-            ) : query.isPending ? (
+          <div ref={body} className="ko-task-body">
+            {query.isError && <button className="ui-button-secondary" disabled={query.isFetching} onClick={() => void query.refetch()}>
+              {query.isFetching ? "正在重试…" : query.data ? "刷新失败，点击重试" : "读取任务失败，重试"}
+            </button>}
+            {query.isError && !query.data ? null : query.isPending ? (
               <p className="ko-muted">正在读取最近的 AI 任务…</p>
             ) : !tasks.length ? (
               <p className="ko-muted">生成总结、复盘或提取知识后，可以在这里查看进度和结果。</p>
             ) : (
               <div className="ko-task-grid">
-                {selected && <button className="ui-button-ghost" onClick={() => setSelected(null)}>返回用量概览</button>}
+                {selected && <button ref={back} className="ui-button-ghost" onClick={() => setSelected(null)}>返回用量概览</button>}
                 {!selected && (
                   <div className="ko-task-filters" role="group" aria-label="按任务状态筛选">
                     <button aria-pressed={filter === "all"} onClick={() => setFilter("all")}>全部 {tasks.length}</button>
@@ -253,7 +286,11 @@ export default function AiTaskTray({
                       className="ko-task-item" data-status={item.status}
                       aria-current={selected === item.id ? "true" : undefined}
                       key={item.id}
-                      onClick={() => { setSelected(item.id); setError(""); }}
+                      onClick={event => {
+                        if (!selected) listPosition.current = { entry: event.currentTarget, top: body.current?.scrollTop ?? 0 };
+                        setSelected(item.id);
+                        setError("");
+                      }}
                     >
                       <strong>{taskNames[item.task]}</strong>
                       <span>{taskSource(item)}</span>
@@ -289,26 +326,28 @@ export default function AiTaskTray({
                       {task.task === "knowledge_extract" ? (
                         <>
                           {candidates[active] && !skipped.includes(active) ? (
-                            <CandidateOrganizer
-                              key={`${task.id}-${active}-${candidates.length}`}
-                              candidate={candidates[active]}
-                              sessionDraft={queues[queueKey]?.drafts[candidates[active].candidate_key!]}
-                              onSessionDraftChange={draft => updateQueue(queue => ({ ...queue, drafts: { ...queue.drafts, [candidates[active].candidate_key!]: draft } }))}
-                              sourceName={task.result?.source_name}
-                              candidateKey={candidates[active].candidate_key}
-                              sourceJobId={task.analysis_job_id || undefined}
-                              onChange={(patch) => updateQueue(queue => ({ ...queue, candidates: queue.candidates.map((card, index) => index === active ? { ...card, ...patch } : card) }))}
-                              onProcessed={() => updateQueue(queue => {
-                                const remaining = queue.candidates.filter((_, index) => index !== active);
-                                const stillSkipped = queue.skipped.filter(index => index !== active).map(index => index > active ? index - 1 : index);
-                                const next = remaining.findIndex((_, index) => !stillSkipped.includes(index));
-                                return { ...queue, candidates: remaining, skipped: stillSkipped, active: Math.max(0, next) };
-                              })}
-                              onSkip={() => updateQueue(queue => {
-                                const skippedNext = [...new Set([...queue.skipped, active])];
-                                return { ...queue, skipped: skippedNext, active: Math.max(0, queue.candidates.findIndex((_, index) => !skippedNext.includes(index))) };
-                              })}
-                            />
+                            <Suspense fallback={<p role="status">正在打开整理工具…</p>}>
+                              <CandidateOrganizer
+                                key={candidates[active].candidate_key}
+                                candidate={candidates[active]}
+                                sessionDraft={queues[queueKey]?.drafts[candidates[active].candidate_key!]}
+                                onSessionDraftChange={draft => updateQueue(queue => ({ ...queue, drafts: { ...queue.drafts, [candidates[active].candidate_key!]: draft } }))}
+                                sourceName={task.result?.source_name}
+                                candidateKey={candidates[active].candidate_key}
+                                sourceJobId={task.analysis_job_id || undefined}
+                                onChange={(patch) => updateQueue(queue => ({ ...queue, candidates: queue.candidates.map((card, index) => index === active ? { ...card, ...patch } : card) }))}
+                                onProcessed={() => updateQueue(queue => {
+                                  const remaining = queue.candidates.filter((_, index) => index !== active);
+                                  const stillSkipped = queue.skipped.filter(index => index !== active).map(index => index > active ? index - 1 : index);
+                                  const next = remaining.findIndex((_, index) => !stillSkipped.includes(index));
+                                  return { ...queue, candidates: remaining, skipped: stillSkipped, active: Math.max(0, next) };
+                                })}
+                                onSkip={() => updateQueue(queue => {
+                                  const skippedNext = [...new Set([...queue.skipped, active])];
+                                  return { ...queue, skipped: skippedNext, active: Math.max(0, queue.candidates.findIndex((_, index) => !skippedNext.includes(index))) };
+                                })}
+                              />
+                            </Suspense>
                           ) : candidates.length ? (
                             <div className="ko-task-empty"><p>候选知识均已处理或跳过。</p><button className="ui-button-ghost" onClick={() => updateQueue(queue => ({ ...queue, skipped: [], active: 0 }))}>恢复候选列表</button></div>
                           ) : (

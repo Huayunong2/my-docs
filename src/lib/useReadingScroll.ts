@@ -47,11 +47,11 @@ export function useReadingScroll(resetKey: string, scope?: string, ready = true,
     return () => target.removeEventListener("scroll", saveScroll);
   }, [viewport, resetKey, scope, ready, record, scrollInShell]);
 
-  const rememberSelection = (id: string, targetScope = scope) => {
+  const rememberSelection = useCallback((id: string, targetScope = scope) => {
     if (!targetScope) return;
     const existing = browsePositions.get(targetScope);
     const top = scope ? viewport()?.scrollTop ?? position.current : existing?.resetKey === resetKey ? existing.top : 0;
     browsePositions.set(targetScope, { resetKey, top, selected: id });
-  };
+  }, [resetKey, scope, viewport]);
   return { ref, attach, onScroll, rememberSelection, selected: saved?.resetKey === resetKey ? saved.selected : null };
 }

@@ -18,7 +18,7 @@ export default function ReadingActions({ children, actions = [], label = "阅读
   return <Sheet open={open} onOpenChange={setOpen}>
     <SheetTrigger asChild><Button ref={trigger} className="reading-actions-trigger" aria-label={label} aria-expanded={open}><MoreHorizontal size={20}/><span>{triggerText}</span></Button></SheetTrigger>
     <SheetContent ref={panel} style={{maxHeight:viewport.height-20,bottom:viewport.bottom}} className="reading-actions-sheet" overlayClassName="reading-actions-overlay" onOpenAutoFocus={event => { event.preventDefault(); panel.current?.focus(); }} onCloseAutoFocus={event => { if (trigger.current?.isConnected) { event.preventDefault(); trigger.current.focus({preventScroll:true}); } const command=pending.current;pending.current=null;if(command) window.setTimeout(command,0); }}>
-      <SheetHeader><div className="reading-actions-heading"><SheetTitle>{label}</SheetTitle><IconButton label="关闭操作面板" onClick={() => setOpen(false)}><X size={18}/></IconButton></div><SheetDescription>按需操作，关闭后继续阅读。</SheetDescription></SheetHeader>
+      <SheetHeader><div className="reading-actions-heading"><SheetTitle>{label}</SheetTitle><IconButton label="关闭操作面板" onClick={() => setOpen(false)}><X size={18}/></IconButton></div><SheetDescription className="sr-only">选择操作，或关闭面板返回正文。</SheetDescription></SheetHeader>
       <div className="reading-actions-sheet-body"><div className="reading-actions-commands">{commands(true)}</div>{children && <div className="reading-actions-controls">{children}</div>}</div>
     </SheetContent>
   </Sheet>;

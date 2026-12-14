@@ -89,3 +89,23 @@ describe("DailyRecordSession", () => {
     expect(session.article).toBeNull();
   });
 });
+it("chains the server revision across queued edits without showing stale content", async () => {
+  const date = "2026-12-14";
+  const first = deferred<Article>();
+  const versions: (string | undefined)[] = [];
+  const session = new DailyRecordSession({
+    create: data => { versions.push(data.expected_revision); return first.promise; },
+    update: async (_, data) => { versions.push(data.expected_revision); return {...article(date, data.content), revision:"r2"}; },
+  });
+  session.begin(date,null);
+  const draft = {date, title:"",content:"1",mood:"",tags:[]};
+  const old = session.save(draft);
+  await Promise.resolve();
+  session.markEdited();
+  const current = session.save({...draft,content:"12"});
+  first.resolve({...article(date,"1"),revision:"r1"});
+  expect((await old).applied).toBe(false);
+  expect((await current).applied).toBe(true);
+  expect(versions).toEqual(["absent","r1"]);
+  expect(session.article?.revision).toBe("r2");
+});

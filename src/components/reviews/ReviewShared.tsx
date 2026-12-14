@@ -1,6 +1,7 @@
 import { Input, Textarea } from "../ui/reading-surface";
 import ReadingActions from "../workspace/ReadingActions";
-import { useEffect, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import MarkdownOutline from "../MarkdownOutline";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   BookMarked,
@@ -14,7 +15,7 @@ import {
   formatReviewTimestamp,
   reviewBodyContent,
 } from "../../lib/reviewContent";
-import MarkdownContent from "../MarkdownContent";
+import DeferredMarkdown from "../workspace/DeferredMarkdown";
 import "../workspace/workspace.css";
 import { DialogPositionMenu, useDialogWindowMovement } from "../ui/dialogWindow";
 import {
@@ -75,13 +76,17 @@ export function ReviewViewerModal({
   const [editing, setEditing] = useState(false);
   const [metaExpanded, setMetaExpanded] = useState(false);
   const titleRef = useRef<HTMLHeadingElement>(null);
+  const reader = useRef<HTMLDivElement>(null);
+  const [readerReady, setReaderReady] = useState(false);
   const [editBaseline, setEditBaseline] = useState({ title, content });
   const discardPromptRef = useRef<Promise<boolean> | null>(null);
   const sourceCount =
     review.kind === "weekly"
       ? review.source_article_ids.length
       : review.source_review_ids.length;
-  const displayContent = reviewBodyContent(review.kind, title, content);
+  const preview = useDeferredValue(content);
+  const displayContent = useMemo(() => editing ? "" : reviewBodyContent(review.kind, title, content),
+    [editing, review.kind, title, content]);
   const hasUnsavedChanges =
     !readOnly &&
     editing &&
@@ -228,6 +233,7 @@ export function ReviewViewerModal({
               </Dialog.Description>
             </div>
             <div className="dialog-window-actions">
+              {!editing && readerReady && <MarkdownOutline surface={reader} content={displayContent} scrollSurface />}
               {movement.canMove && <DialogPositionMenu onMove={movement.moveBy} onCenter={movement.center} />}
               <Dialog.Close asChild>
                 <button
@@ -315,13 +321,13 @@ export function ReviewViewerModal({
                   正文预览
                 </div>
                 <div className="ui-panel-muted min-h-[240px] p-4 md:min-h-[320px]">
-                  <MarkdownContent content={content} />
+                  <DeferredMarkdown content={preview} />
                 </div>
               </div>
             </div>
           ) : (
-            <div className="review-viewer-body min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-4 py-5 sm:px-5">
-              <MarkdownContent content={displayContent} />
+            <div ref={reader} className="review-viewer-body min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-4 py-5 sm:px-5">
+              <DeferredMarkdown content={displayContent} onReady={setReaderReady} />
             </div>
           )}
 

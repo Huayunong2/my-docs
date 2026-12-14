@@ -99,7 +99,7 @@ export default function BackupPanel({ refreshToken = 0 }: { refreshToken?: numbe
     if (busy || reloadPending) return;
     const ok = await confirm({
       title: "恢复服务器快照",
-      message: `将用“${backup.name}”替换当前服务器的记录、知识与复习数据。恢复前会自动创建保护点，完成后页面会刷新。`,
+      message: `将用“${backup.name}”替换当前服务器的记录、知识与复习数据。恢复前会自动创建保护点。恢复会撤销全部 Agent 授权，完成后页面会刷新。`,
       confirmText: "恢复此快照",
       danger: true,
     });

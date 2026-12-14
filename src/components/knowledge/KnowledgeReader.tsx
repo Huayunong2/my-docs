@@ -1,7 +1,7 @@
 import { useMobileLayout } from "../../lib/useMobileLayout";
 import { Button } from "../ui/button";
-import { useRef, useState } from "react";
-import CandidateOrganizer from "./CandidateOrganizer";
+import { lazy, Suspense, useRef, useState, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import ReusePanel from "./ReusePanel";
 import AdditionalSources from "./AdditionalSources";
 import {
@@ -22,9 +22,12 @@ import { knowledgeDate } from "../../lib/knowledgePresentation";
 import { copyText } from "../../lib/clipboard";
 import { toast } from "sonner";
 import MarkdownOutline from "../MarkdownOutline";
-import MarkdownContent from "../MarkdownContent";
+import DeferredMarkdown from "../workspace/DeferredMarkdown";
+
+const CandidateOrganizer = lazy(() => import("./CandidateOrganizer"));
 
 interface Props {
+  outlineHost: RefObject<HTMLDivElement | null>;
   card: KnowledgeCard;
   related: KnowledgeCardLabel[];
   relatedLoading: boolean;
@@ -44,6 +47,8 @@ interface Props {
 
 export default function KnowledgeReader(p: Props) {
   const mobile = useMobileLayout();
+  const [bodyReady, setBodyReady] = useState(false);
+  const [showSources, setShowSources] = useState(false);
   const body = useRef<HTMLDivElement>(null);
   const relationSection = useRef<HTMLElement>(null);
   const showRelations = p.related.length > 0 || p.relatedLoading || p.relatedError;
@@ -98,15 +103,16 @@ export default function KnowledgeReader(p: Props) {
             <Link2 size={16} aria-hidden="true" />
             {showRelations ? `关联知识${p.related.length ? ` · ${p.related.length}` : ""}` : "添加关联"}
           </Button>
-          <MarkdownOutline surface={body} content={p.card.content}/>
+          {bodyReady && p.outlineHost.current &&
+            createPortal(<MarkdownOutline surface={body} content={p.card.content}/>, p.outlineHost.current)}
         </div>
-        <h2 id="knowledge-reading-title" tabIndex={-1}>
+        <h1 id="knowledge-reading-title" tabIndex={-1}>
           {p.card.title}
-        </h2>
+        </h1>
         {!mobile && entryInfo}
       </header>
       <div ref={body} className="kl-reading-content">
-        <MarkdownContent content={p.card.content} onWikiLink={p.onWikiLink} />
+        <DeferredMarkdown onReady={setBodyReady} content={p.card.content} onWikiLink={p.onWikiLink} />
       </div>
       <div className="kl-reading-resources">
         {showRelations && (
@@ -149,10 +155,9 @@ export default function KnowledgeReader(p: Props) {
             编辑内容
           </Button>}
         </div>
-        {(p.card.status==="draft"||p.card.status==="outdated"||!p.card.source_excerpt||!p.card.tags.length||!p.card.projects?.length||p.card.content.trim().length<24)&&<details className="ko-organize-existing" open={organizing} onToggle={e=>setOrganizing(e.currentTarget.open)}><summary>整理与完善知识</summary>{organizing&&<CandidateOrganizer key={p.card.updated_at} existing={p.card} candidate={candidate} onChange={patch=>setCandidate(c=>({...c,...patch}))} onUpdated={p.onUpdated} onProcessed={()=>setOrganizing(false)}/>}</details>}
+        {(p.card.status==="draft"||p.card.status==="outdated"||!p.card.source_excerpt||!p.card.tags.length||!p.card.projects?.length||p.card.content.trim().length<24)&&<details className="ko-organize-existing" open={organizing} onToggle={e=>setOrganizing(e.currentTarget.open)}><summary>整理与完善知识</summary>{organizing&&<Suspense fallback={<p role="status">正在打开整理工具…</p>}><CandidateOrganizer key={p.card.updated_at} existing={p.card} candidate={candidate} onChange={patch=>setCandidate(c=>({...c,...patch}))} onUpdated={p.onUpdated} onProcessed={()=>setOrganizing(false)}/></Suspense>}</details>}
         <ReusePanel key={`reuse:${p.card.id}`} cardId={p.card.id}/>
-        <AdditionalSources key={`sources:${p.card.id}`} cardId={p.card.id}/>
-        <details className="kl-reader-source">
+        <details className="kl-reader-source" onToggle={event => setShowSources(event.currentTarget.open)}>
           <summary>
             <BookOpen size={16} />
             <span>来源与依据</span>
@@ -179,6 +184,7 @@ export default function KnowledgeReader(p: Props) {
               </button>
             )}
           </div>
+          {showSources && <AdditionalSources card={p.card} />}
         </details>
       </div>
     </article>

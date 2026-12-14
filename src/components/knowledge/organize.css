@@ -150,7 +150,7 @@
   z-index: 81;
   display: flex;
   width: min(452px, calc(100vw - 24px));
-  height: min(660px, calc(100dvh - 24px));
+  height: min(var(--ko-panel-height), calc(100dvh - 24px));
   max-height: calc(100dvh - 24px);
   margin: 0;
   flex-direction: column;
@@ -171,8 +171,13 @@
   padding: 16px 18px 12px;
   border-bottom: 1px solid var(--ui-border);
 }
-.ko-task-dialog[data-expanded="false"] {
-  height: min(520px, calc(100dvh - 24px));
+@media (min-width: 768px) {
+  .ko-task-dialog[data-expanded="false"] > header { padding: 10px 16px; }
+  .ko-task-dialog[data-expanded="false"] .ko-usage-overview { padding-block: 10px; }
+  .ko-task-dialog[data-expanded="false"] .ko-task-body { padding-block: 8px; }
+  .ko-task-dialog[data-expanded="false"] .ko-task-grid { gap: 8px; }
+  .ko-task-dialog[data-expanded="false"] .ko-task-filters button { min-height: 34px; }
+  .ko-task-dialog[data-expanded="false"] nav .ko-task-item { min-height: 56px; padding: 6px 10px; }
 }
 .ko-task-dialog > header > div {
   min-width: 0;

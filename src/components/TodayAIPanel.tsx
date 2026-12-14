@@ -1,6 +1,5 @@
 import { Checkbox } from "./ui/checkbox";
-import CandidateOrganizer from "./knowledge/CandidateOrganizer";
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -28,6 +27,8 @@ import {
 } from "../lib/todayAiWorkflow";
 
 type Mode = "summary" | "knowledge";
+const CandidateOrganizer = lazy(() => import("./knowledge/CandidateOrganizer"));
+
 type Candidate = api.KnowledgeCardCandidate & { selected: boolean };
 interface Props {
   mode: Mode | null;
@@ -248,17 +249,17 @@ export default function TodayAIPanel(p: Props) {
             className="ft-tabs ft-ai-tabs"
           >
             <TabsList aria-label="AI 工作流">
-              <TabsTrigger value="summary" disabled={saving}>
+              <TabsTrigger value="summary" aria-controls="today-ai-result" disabled={saving}>
                 <Sparkles size={15} />
                 总结
               </TabsTrigger>
-              <TabsTrigger value="knowledge" disabled={saving}>
+              <TabsTrigger value="knowledge" aria-controls="today-ai-result" disabled={saving}>
                 <BookMarked size={15} />
                 提取知识
               </TabsTrigger>
             </TabsList>
           </Tabs>
-          <div className="ft-ai-body">
+          <div className="ft-ai-body" id="today-ai-result" role="tabpanel" aria-label={mode === "summary" ? "总结" : "候选知识"}>
             {errors[mode] && (
               <div className="ui-alert-bad" role="alert">
                 {errors[mode]}
@@ -373,7 +374,9 @@ export default function TodayAIPanel(p: Props) {
                       ))}
                     </nav>
                     {item && (
-                      <CandidateOrganizer key={`${candidateSource.date}-${active}`} candidate={item} sourceName={`${p.date} 今日记录`} candidateKey={item.candidate_key} disabled={saving || staleCandidates} onChange={editCandidate} source={async()=>{const source=await p.ensureSource();if(!source || !matchesAiSource(candidateSource,propsRef.current)) throw new Error("原记录已经变化，请核对来源后重新提取。");return {source_article_id:source.id,source_date:source.date};}} onProcessed={()=>{setCandidates(items=>items.filter((_,i)=>i!==active));setActive(i=>Math.max(0,i-1));}} onSkip={()=>{setCandidates(items=>items.map((v,i)=>i===active?{...v,selected:false}:v));setActive(i=>(i+1)%candidates.length);}} />
+                      <Suspense fallback={<p role="status">正在打开候选知识…</p>}>
+                        <CandidateOrganizer key={`${candidateSource.date}-${active}`} candidate={item} sourceName={`${p.date} 今日记录`} candidateKey={item.candidate_key} disabled={saving || staleCandidates} onChange={editCandidate} source={async()=>{const source=await p.ensureSource();if(!source || !matchesAiSource(candidateSource,propsRef.current)) throw new Error("原记录已经变化，请核对来源后重新提取。");return {source_article_id:source.id,source_date:source.date};}} onProcessed={()=>{setCandidates(items=>items.filter((_,i)=>i!==active));setActive(i=>Math.max(0,i-1));}} onSkip={()=>{setCandidates(items=>items.map((v,i)=>i===active?{...v,selected:false}:v));setActive(i=>(i+1)%candidates.length);}} />
+                      </Suspense>
                     )}
                   </div>
                   {invalid && (

@@ -1,3 +1,4 @@
+import AgentPanel from "./AgentPanel";
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ClipboardCopy, Eye, EyeOff, Link2, Trash2 } from "lucide-react";
@@ -191,6 +192,7 @@ export default function ConnectionPanel({
         )}
       </Card>
 
+      {!unconfigured && <AgentPanel key={saved.url} />}
       <RuntimeOverview serverUrl={saved.url} />
       <SettingsDisclosure title="本机连接配置" description="清除地址和令牌，或查看本机测试入口。">
         {localAiLink && (

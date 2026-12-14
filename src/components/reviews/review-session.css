@@ -3,7 +3,7 @@
   --rs-space: clamp(20px, 2.7vw, 40px);
   container: review / inline-size;
   min-height: 100%;
-  padding: 26px var(--rs-space) 36px;
+  padding: var(--workspace-top) var(--workspace-gutter) 36px;
   background: var(--ui-surface);
   font-variant-numeric: tabular-nums;
 }
@@ -22,7 +22,7 @@
   gap: 8px;
 }
 .rs-page-header { margin-bottom: 22px; }
-.rs-page-header h1 { font-size: 27px; font-weight: 700; letter-spacing: -.035em; }
+.rs-page-header h1 { font-size: var(--workspace-title); font-weight: 700; letter-spacing: -.035em; }
 .rs-page .rs-queue-menu { gap: 8px; padding-inline: 12px; }
 .rs-queue-menu-content [role="menuitem"] { min-height: 44px; padding-inline: 12px; }
 
@@ -463,10 +463,9 @@
   .rs-session-progress span:last-child { display: none; }
 }
 @media (max-width: 767px) {
-  #main-content .rs-page { padding: 16px 16px 24px; }
+  #main-content .rs-page { padding: var(--workspace-top) var(--workspace-gutter) 24px; }
   #main-content .rs-page[data-studying="true"] { min-height: 300px; padding: 8px; }
   .rs-page-header { margin-bottom: 14px; }
-  .rs-page-header h1 { font-size: 23px; }
   .rs-page-header > div { gap: 2px; }
   .rs-dashboard { gap: 20px; }
   .rs-hero { min-height: 224px; padding: 20px; border-radius: 16px; }

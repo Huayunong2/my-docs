@@ -10,7 +10,20 @@ export default defineConfig({
   // Keep code that every page needs together; route and editor chunks stay lazy.
   build: {
     rolldownOptions: {
-      output: { codeSplitting: { groups: [{ name: "initial", tags: ["$initial"] }] } },
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: "initial", tags: ["$initial"] },
+            // Avoid dozens of tiny requests without pulling route-only dependencies into startup.
+            { name: "icons", test: /node_modules[\\/]lucide-react[\\/]/, minShareCount: 2 },
+            {
+              name: "controls",
+              test: /src[\\/](lib[\\/](clipboard|clientId|useMobileLayout|useWideLayout|useReadingScroll|tags|textMetrics)|components[\\/]ui[\\/](button|reading-surface|Feedback))\./,
+              minShareCount: 2,
+            },
+          ],
+        },
+      },
     },
   },
 

@@ -1,3 +1,4 @@
+import AgentPanel from "./AgentPanel";
 import { useEffect, useState } from "react";
 import BackupPanel from "./BackupPanel";
 import ExportPanel from "./ExportPanel";
@@ -30,10 +31,13 @@ export default function DataSafetyPanel({
       </TabsContent>
       <TabsContent value="transfer" forceMount>
         {(view === "transfer" || visited.has("transfer")) && (
+          <>
+          <AgentPanel transfers />
           <ExportPanel
             onBackupCreated={() => setBackupRefreshToken(current => current + 1)}
             onDirtyChange={onDirtyChange}
           />
+          </>
         )}
       </TabsContent>
     </Tabs>

@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useDeferredValue, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ChevronDown, Folder, RefreshCw, RotateCcw, Search, Trash2, X } from "lucide-react";
@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import * as api from "../lib/api";
 import { cardStatusLabels, cardTypeLabels } from "../lib/cardLabels";
 import { knowledgeExcerpt } from "../lib/knowledgePresentation";
-import MarkdownContent from "./MarkdownContent";
+import DeferredMarkdown from "./workspace/DeferredMarkdown";
 import { Checkbox } from "./ui/checkbox";
 import { Input } from "./ui/reading-surface";
 import { Button, IconButton } from "./ui/button";
@@ -15,18 +15,15 @@ import { EmptyState, InlineError, LoadingState } from "./ui/Feedback";
 import "./knowledge/trash.css";
 
 const pageSize = 30;
+const deletedAtFormat = new Intl.DateTimeFormat("zh-CN", {
+  year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
+});
 
 function formatDeletedAt(value: string) {
   if (!value) return "删除时间未知";
   const date = new Date(value.replace(" ", "T"));
   if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat("zh-CN", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(date);
+  return deletedAtFormat.format(date);
 }
 
 export default function KnowledgeTrashPage() {
@@ -44,24 +41,42 @@ export default function KnowledgeTrashPage() {
   const [selected, setSelected] = useState<string[]>([]);
   const [page, setPage] = useState(0);
   const tools = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const term = useDeferredValue(query.trim().toLowerCase());
+  const searching = term !== query.trim().toLowerCase();
 
   const results = useMemo(() => {
-    const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const terms = term.split(/\s+/).filter(Boolean);
     return (list.data ?? []).filter(card => {
       if (status !== "all" && card.status !== status) return false;
       if (!terms.length) return true;
-      const text = [card.title, card.content, ...(card.projects ?? []), ...card.tags.map(tag => "#" + tag)].join("\n").toLowerCase();
-      return terms.every(term => text.includes(term));
+      const labels = [card.title, ...(card.projects ?? []), ...card.tags.map(tag => "#" + tag)].join("\n").toLowerCase();
+      let body;
+      for (const word of terms) {
+        if (labels.includes(word)) continue;
+        body ??= card.content.toLowerCase();
+        if (!body.includes(word)) return false;
+      }
+      return true;
     });
-  }, [list.data, query, status]);
+  }, [list.data, term, status]);
   const lastPage = Math.max(0, Math.ceil(results.length / pageSize) - 1);
   const current = Math.min(page, lastPage);
-  const cards = results.slice(current * pageSize, (current + 1) * pageSize);
+  const cards = useMemo(() => results.slice(current * pageSize, (current + 1) * pageSize)
+    .map(card => ({
+      ...card,
+      excerpt: knowledgeExcerpt(card.content.slice(0, 2048), 130),
+      deletedAtLabel: formatDeletedAt(card.updated_at),
+    })), [results, current]);
   // Only restore checked cards that are still visible after a refresh.
   const checked = cards.filter(card => selected.includes(card.id)).map(card => card.id);
   const all = checked.length === cards.length;
   function changePage(index?: number) {
-    if (index !== undefined) tools.current?.scrollIntoView({ block: "start" });
+    if (index !== undefined) {
+      tools.current?.scrollIntoView({ block: "start" });
+      tools.current?.focus({ preventScroll: true });
+    }
     setPage(index ?? 0);
     setSelected([]);
     setPreview("");
@@ -79,14 +94,23 @@ export default function KnowledgeTrashPage() {
         await client.invalidateQueries({ queryKey });
       }
       for (const key of [api.knowledgeQueryKeys.cardsRoot, api.knowledgeQueryKeys.labelsRoot,
-        api.knowledgeQueryKeys.tags, api.knowledgeQueryKeys.projects, ["dueCount"], ["reviewDuePreview"], ["knowledgeSearch"]]) {
+        api.knowledgeQueryKeys.tags, api.knowledgeQueryKeys.projects, api.reviewQueryKeys.due, ["knowledgeSearch"]]) {
         void client.invalidateQueries({ queryKey: key });
       }
+      requestAnimationFrame(() => {
+        if (document.activeElement !== document.body) return;
+        (tools.current ?? heading.current)?.focus({ preventScroll: true });
+      });
     },
     onError: error => toast.error(api.getErrorMessage(error)),
   });
-  const busy = restore.isPending;
+  const busy = restore.isPending || searching;
   const filtered = !!query.trim() || status !== "all";
+  const clearQuery = () => {
+    setQuery("");
+    changePage();
+    input.current?.focus({ preventScroll: true });
+  };
 
   return (
     <div className="page-surface page-surface-knowledge-trash kt">
@@ -96,19 +120,20 @@ export default function KnowledgeTrashPage() {
           <RefreshCw size={16} className={list.isFetching ? "animate-spin" : ""}/>
         </IconButton>
       </header>
-      <h1>回收站 {list.data && <span>{list.data.length}</span>}</h1>
+      <h1 ref={heading} tabIndex={-1}>回收站 {list.data && <span>{list.data.length}</span>}</h1>
       <p>恢复后，正文、标签、所属空间和复习进度都会保留。</p>
       {list.isError && <InlineError message={api.getErrorMessage(list.error)} onRetry={() => void list.refetch()} retrying={list.isFetching}/>}
       {list.isPending ? <LoadingState label="正在读取回收站…" /> : !list.data?.length ? (
         !list.isError && <EmptyState icon={Trash2} title="回收站是空的" description="删除的知识会出现在这里。"/>
       ) : (
         <>
-          <div className="kt-tools" ref={tools}>
+          <div className="kt-tools" ref={tools} tabIndex={-1} role="group" aria-label="回收站筛选">
             <div className="kt-search">
               <Search size={17} />
-              <Input aria-label="搜索回收站" placeholder="标题、正文、标签或空间" value={query}
+              <Input ref={input} aria-label="搜索回收站" placeholder="标题、正文、标签或空间" value={query}
+                onKeyDown={event => { if (!event.nativeEvent.isComposing && event.key === "Escape") clearQuery(); }}
                 onChange={event => { setQuery(event.target.value); changePage(); }}/>
-              {query && <IconButton variant="ghost" label="清空搜索" onClick={() => { setQuery(""); changePage(); }}><X size={16}/></IconButton>}
+              {query && <IconButton variant="ghost" label="清空搜索" onClick={clearQuery}><X size={16}/></IconButton>}
             </div>
             <Select value={status} onValueChange={value => { setStatus(value); changePage(); }}>
               <SelectTrigger aria-label="删除前状态"><SelectValue/></SelectTrigger>
@@ -117,19 +142,19 @@ export default function KnowledgeTrashPage() {
                 {Object.entries(cardStatusLabels).map(([key, label]) => <SelectItem key={key} value={key}>{label}</SelectItem>)}
               </SelectContent>
             </Select>
-            {filtered && <Button variant="ghost" onClick={() => { setQuery(""); setStatus("all"); changePage(); }}>重置</Button>}
+            {filtered && <Button variant="ghost" onClick={() => { setStatus("all"); clearQuery(); }}>重置</Button>}
           </div>
           {!cards.length ? <EmptyState icon={Search} title="没有找到匹配的知识" description="试试其他关键词，或重置筛选。"/> : (
-            <section aria-label="已删除的知识">
+            <section aria-label="已删除的知识" aria-busy={busy}>
               <div className="kt-batch">
                 <label><Checkbox aria-label="全选当前页" checked={all} disabled={busy}
                   ref={node => { if (node) node.indeterminate = !all && checked.length > 0; }}
                   onChange={() => setSelected(all ? [] : cards.map(card => card.id))}/>
-                  {checked.length ? `已选 ${checked.length} 条` : lastPage ? "全选本页" : `全选 · ${results.length} 条`}
+                  {checked.length ? `本页已选 ${checked.length} 条` : lastPage ? "全选本页" : `全选 · ${results.length} 条`}
                 </label>
-                {checked.length ? <Button variant="primary" disabled={busy} onClick={() => restore.mutate(checked)}>
+                {checked.length ? <Button variant="primary" disabled={busy} loading={restore.isPending} onClick={() => restore.mutate(checked)}>
                   <RotateCcw size={15}/>恢复所选
-                </Button> : <span>按删除时间倒序</span>}
+                </Button> : <span role="status">{filtered || lastPage ? `共 ${results.length} 条` : "最近删除在前"}</span>}
               </div>
               {cards.map(card => {
                 const expanded = preview === card.id;
@@ -146,10 +171,10 @@ export default function KnowledgeTrashPage() {
                     <div className="kt-content">
                       <div className="kt-meta">
                         <span>{cardTypeLabels[card.card_type]} · {cardStatusLabels[card.status]}</span>
-                        <time>删除于 {formatDeletedAt(card.updated_at)}</time>
+                        <time dateTime={card.updated_at}>删除于 {card.deletedAtLabel}</time>
                       </div>
-                      {expanded ? <div className="kt-preview"><MarkdownContent content={card.content}/></div>
-                        : <p>{knowledgeExcerpt(card.content, 130)}</p>}
+                      {expanded ? <div className="kt-preview" role="region" aria-label={`预览${title}`} tabIndex={0}><DeferredMarkdown content={card.content}/></div>
+                        : <p>{card.excerpt}</p>}
                       <div className="kt-labels">
                         {card.projects?.map(name => <span key={name}><Folder size={14}/>{name}</span>)}
                         {card.tags.map(tag => <span key={"#" + tag}>#{tag}</span>)}

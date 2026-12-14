@@ -11,7 +11,6 @@ import {
   useState,
   useRef,
 } from "react";
-import { MotionConfig } from "framer-motion";
 import { Outlet, useLocation, useNavigate as useRouterNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { Toaster, toast } from "sonner";
@@ -21,6 +20,7 @@ import { pageShortcuts, isInteractionBlocked } from "./lib/navigationInteraction
 import Sidebar from "./components/Sidebar";
 const CommandPalette=lazy(()=>import("./components/CommandPalette"));
 import * as api from "./lib/api";
+import { dueStatsQuery } from "./lib/reviewQueries";
 import { connectionReturnStorageKey, readLocalStorage, readSessionStorage, removeSessionStorage, writeLocalStorage } from "./lib/storage";
 import { colorSchemeForMode, resolveDarkTheme, themeColorForMode, type ThemeMode } from "./lib/theme";
 
@@ -28,7 +28,7 @@ export type Page = "today" | "history" | "archive" | "search" | "stats" | "revie
 export type { ThemeMode } from "./lib/theme";
 
 const AiTaskTray=lazy(()=>import("./components/workspace/AiTaskTray"));
-const pageLoaders: Partial<Record<Page, () => Promise<unknown>>> = {
+export const pageLoaders = {
   today: () => import("./components/TodayPage"),
   history: () => import("./components/HistoryPage"),
   // 旧的 archive 页面仍由路由兼容，但预加载统一后的记录页。
@@ -39,7 +39,7 @@ const pageLoaders: Partial<Record<Page, () => Promise<unknown>>> = {
   review: () => import("./components/ReviewPage"),
   knowledge: () => import("./components/KnowledgePage"),
   settings: () => import("./components/SettingsPage"),
-};
+} satisfies Record<Page, () => Promise<unknown>>;
 
 export function preloadPage(page: Page) {
   void pageLoaders[page]?.().catch(() => { /* Navigation handles a failed lazy chunk; prefetch must stay silent. */ });
@@ -64,9 +64,9 @@ function isEditableTarget(target: EventTarget | null) {
 
 function titleForPath(pathname: string) {
   if (pathname === "/today" || pathname === "/") return "今日";
-  if (pathname.startsWith("/knowledge/new")) return "新建卡片";
+  if (pathname.startsWith("/knowledge/new")) return "新建知识条目";
   if (pathname.startsWith("/knowledge/trash")) return "回收站";
-  if (pathname.startsWith("/knowledge/")) return "知识卡片";
+  if (pathname.startsWith("/knowledge/")) return "知识条目";
   const labels: Record<string, string> = {
     "/knowledge": "知识",
     "/review": "复习",
@@ -141,8 +141,10 @@ export function AppShell() {
 
   // 侧栏「今日到期」角标：useQuery 缓存 + 每分钟自动刷新；失败时静默隐藏。
   const { data: dueCount } = useQuery({
-    queryKey: ["dueCount"],
-    queryFn: async () => (await api.getDueReviewCards(1)).stats.due,
+    ...dueStatsQuery(),
+    select: stats => stats.due,
+    // 复习队列本身已包含本轮统计，不为角标再请求一份题目。
+    enabled: location.pathname !== "/review",
     refetchInterval: 60_000,
   });
 
@@ -219,7 +221,7 @@ export function AppShell() {
     if (returnTo && returnTo.startsWith("/") && typeof window !== "undefined") {
       try {
         const url = new URL(returnTo, window.location.origin);
-        for (const key of ["q", "reviewKind", "reviewStatus"]) {
+        for (const key of ["q", "reviewKind", "reviewStatus", "reviewId"]) {
           const value = url.searchParams.get(key);
           if (value) search[key] = value;
         }
@@ -246,7 +248,7 @@ export function AppShell() {
       const search: Record<string, unknown> = {};
       const searchKeys = [
         "q", "date", "historyView", "historyMonth", "returnTo", "page", "scope", "project", "tag",
-        "status", "type", "sort", "usage", "quality", "view", "tab", "reviewKind", "reviewStatus",
+        "status", "type", "sort", "usage", "quality", "view", "tab", "reviewKind", "reviewStatus", "reviewId",
       ];
       for (const key of searchKeys) {
         const value = url.searchParams.get(key);
@@ -395,7 +397,7 @@ export function AppShell() {
     document.title = `${titleForPath(location.pathname)} — 每日总结`;
   }, [location.pathname]);
 
-  const contextValue: AppShellContextValue = {
+  const contextValue = useMemo<AppShellContextValue>(() => ({
     navigate,
     updateSearch,
     openRecordDate,
@@ -414,57 +416,60 @@ export function AppShell() {
     onChangeThemeMode: changeThemeMode,
     accentTheme,
     onChangeAccentTheme: changeAccentTheme,
-  };
+  }), [
+    navigate, updateSearch, openRecordDate, openReviewLibrary, returnFromToday,
+    openSearchTerm, openKnowledgeCard, openKnowledgeQuality, openNewKnowledgeCard,
+    backToKnowledge, returnFromConnectionSettings, zen, toggleZen, dark,
+    themeMode, changeThemeMode, accentTheme, changeAccentTheme,
+  ]);
 
   return (
-    <MotionConfig reducedMotion={simple ? "always" : "user"}>
-      <AppShellContext.Provider value={contextValue}>
-        <div className={dark ? "dark" : ""} style={{ display: "contents" }}>
-          <div className="app-shell flex h-full w-full min-w-0 transition-colors duration-300" data-ai-running={runningAiTasks > 0} data-zen={zen}>
-            <a
-              href="#main-content"
-              className="sr-only fixed left-3 top-3 z-[100] rounded-lg bg-[var(--ui-accent-solid)] px-3 py-2 text-sm font-semibold text-white shadow-lg focus:not-sr-only"
-            >
-              跳到主要内容
-            </a>
-            {!zen && (
-              <Sidebar
-                page={currentPage}
-                onPrefetch={preloadPage}
-                onOpenPalette={openPalette}
-                onOpenShortcuts={() => setShortcutsOpen(true)}
-                themeMode={themeMode}
-                onChangeThemeMode={changeThemeMode}
-                dueCount={dueCount}
-                aiRunning={runningAiTasks > 0}
-              />
-            )}
-            <main
-              id="main-content"
-              className="app-content min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
-              tabIndex={-1}
-            >
-              <ConnectionStatus/>
-              <Suspense fallback={<PageFallback />}>
-                <Outlet />
-              </Suspense>
-            </main>
-            {runningAiTasks > 0 && <AiTaskLauncher running={runningAiTasks} open={aiTaskOpen} onOpen={() => {
-              aiTaskReturnFocus.current = null;
-              setAiTaskOpen((value) => !value);
-            }} />}
-            {aiTaskMounted && <Suspense fallback={null}><AiTaskTray open={aiTaskOpen} onOpenChange={setAiTaskOpen} onRunningCountChange={setRunningAiTasks} returnFocus={aiTaskReturnFocus}/></Suspense>}
-            <WorkspaceInteractions pageKey={currentPage} open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
-            {paletteOpen && <Suspense fallback={<div className="sr-only" role="status">正在打开快捷搜索…</div>}><CommandPalette returnFocus={paletteReturnFocus} open={paletteOpen} onClose={() => setPaletteOpen(false)} onNavigate={(page) => { navigate(page); setPaletteOpen(false); }} /></Suspense>}
-          </div>
-          <Toaster richColors position="bottom-center" theme={dark ? "dark" : "light"} />
+    <AppShellContext.Provider value={contextValue}>
+      <div className={dark ? "dark" : ""} style={{ display: "contents" }}>
+        <div className="app-shell flex h-full w-full min-w-0 transition-colors duration-300" data-ai-running={runningAiTasks > 0} data-zen={zen}>
+          <a
+            href="#main-content"
+            className="sr-only fixed left-3 top-3 z-[100] rounded-lg bg-[var(--ui-accent-solid)] px-3 py-2 text-sm font-semibold text-white shadow-lg focus:not-sr-only"
+          >
+            跳到主要内容
+          </a>
+          {!zen && (
+            <Sidebar
+              page={currentPage}
+              onOpenPalette={openPalette}
+              onOpenShortcuts={() => setShortcutsOpen(true)}
+              themeMode={themeMode}
+              onChangeThemeMode={changeThemeMode}
+              dueCount={dueCount}
+              aiRunning={runningAiTasks > 0}
+            />
+          )}
+          <main
+            id="main-content"
+            data-scroll-restoration-id={currentPage}
+            className="app-content min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
+            tabIndex={-1}
+          >
+            <ConnectionStatus/>
+            <Suspense fallback={<PageFallback />}>
+              <Outlet />
+            </Suspense>
+          </main>
+          {runningAiTasks > 0 && <AiTaskLauncher running={runningAiTasks} open={aiTaskOpen} onOpen={() => {
+            aiTaskReturnFocus.current = null;
+            setAiTaskOpen((value) => !value);
+          }} />}
+          {aiTaskMounted && <Suspense fallback={null}><AiTaskTray open={aiTaskOpen} onOpenChange={setAiTaskOpen} onRunningCountChange={setRunningAiTasks} returnFocus={aiTaskReturnFocus}/></Suspense>}
+          <WorkspaceInteractions pageKey={currentPage} open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+          {paletteOpen && <Suspense fallback={<div className="sr-only" role="status">正在打开快捷搜索…</div>}><CommandPalette returnFocus={paletteReturnFocus} open={paletteOpen} onClose={() => setPaletteOpen(false)} onNavigate={(page) => { navigate(page); setPaletteOpen(false); }} /></Suspense>}
         </div>
-      </AppShellContext.Provider>
-    </MotionConfig>
+        <Toaster richColors position="bottom-center" theme={dark ? "dark" : "light"} />
+      </div>
+    </AppShellContext.Provider>
   );
 }
 
-function PageFallback() {
+export function PageFallback() {
   return (
     <div className="min-h-full p-4 md:p-8" role="status" aria-label="正在加载页面" aria-busy="true">
       <div className="ix-loading-indicator" aria-hidden="true" />

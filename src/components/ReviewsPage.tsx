@@ -1,4 +1,9 @@
 import { Link } from "@tanstack/react-router";
+import { useInfiniteQuery, useQueries, useQueryClient } from "@tanstack/react-query";
+import { articleDetailQuery } from "../lib/articleQueries";
+import { invalidateReviewQueries, reviewDocumentQuery } from "../lib/reviewQueries";
+import { scrollBehavior } from "../lib/navigationInteractions";
+import { contentLength } from "../lib/textMetrics";
 import { Button, IconButton } from "./ui/button";
 import "./reviews/library.css";
 import { SelectField } from "./ui/select";
@@ -36,14 +41,14 @@ import {
 } from "../lib/reviewContent";
 import { selectLatestReview } from "../lib/reviewGeneration";
 import { ReviewViewerModal, ReviewStatusPill } from "./reviews/ReviewShared";
-import MarkdownContent from "./MarkdownContent";
+import DeferredMarkdown from "./workspace/DeferredMarkdown";
 import {
   EmptyState,
   InlineError,
   LoadingState,
   useConfirmDialog,
 } from "./ui/Feedback";
-import { Tabs, TabsList, TabsTrigger } from "./ui/tabs";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
 import {
   Select,
   SelectContent,
@@ -79,18 +84,11 @@ type MonthGroup = {
 
 type ReviewAction = { id: string; kind: "confirm" | "delete" };
 
-type SourceModalState = {
-  review: Review;
-  articles: api.Article[];
-  sourceReviews: Review[];
-  failedCount: number;
-  loading: boolean;
-  error: string;
-};
-
 type ReviewLibraryReturnState = {
   path: string;
   expandedPeriods: string[];
+  visibleMonths?: number;
+  sourceId?: string;
   scrollTop: number;
   savedAt: number;
 };
@@ -117,6 +115,8 @@ function readReviewLibraryReturnState(): ReviewLibraryReturnState | null {
       expandedPeriods: parsed.expandedPeriods.filter(
         (key): key is string => typeof key === "string",
       ),
+      visibleMonths: typeof parsed.visibleMonths === "number" ? parsed.visibleMonths : MONTH_PAGE_SIZE,
+      sourceId: typeof parsed.sourceId === "string" ? parsed.sourceId : undefined,
       scrollTop: Math.max(0, parsed.scrollTop),
       savedAt: parsed.savedAt,
     };
@@ -131,6 +131,8 @@ export default function ReviewsPage({
   initialQuery,
   initialKind,
   initialStatus,
+  reviewId,
+  onCloseLinkedReview,
   onQueryChange,
   onKindChange,
   onStatusChange,
@@ -141,12 +143,15 @@ export default function ReviewsPage({
   initialQuery?: string;
   initialKind?: ReviewKind;
   initialStatus?: ReviewStatus;
+  reviewId?: string;
+  onCloseLinkedReview?: () => void;
   onQueryChange?: (query: string) => void;
   onKindChange?: (kind: KindFilter) => void;
   onStatusChange?: (status: StatusFilter) => void;
   onReset: () => void;
 }) {
-  const [reviews, setReviews] = useState<Review[]>([]);
+  const client = useQueryClient();
+  const [composing, setComposing] = useState(false);
   const [kindFilter, setKindFilter] = useState<KindFilter>(
     initialKind || "all",
   );
@@ -157,10 +162,8 @@ export default function ReviewsPage({
   const [expandedPeriods, setExpandedPeriods] = useState<
     Record<string, boolean>
   >({});
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState("");
-  const [errorStatus, setErrorStatus] = useState<number | null>(null);
+  const [actionError, setError] = useState("");
+  const [actionStatus, setErrorStatus] = useState<number | null>(null);
   const [editingReview, setEditingReview] = useState<Review | null>(null);
   const [viewerReadOnly, setViewerReadOnly] = useState(false);
   const [editTitle, setEditTitle] = useState("");
@@ -177,82 +180,56 @@ export default function ReviewsPage({
   const [notice, setNotice] = useState("");
   const [noticeHasAction, setNoticeHasAction] = useState(false);
   const [visibleMonthCount, setVisibleMonthCount] = useState(MONTH_PAGE_SIZE);
-  const [totalReviewCount, setTotalReviewCount] = useState(0);
-  const [hasMoreReviews, setHasMoreReviews] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [reviewSummary, setReviewSummary] = useState({
-    draftCount: 0,
-    confirmedCount: 0,
-    latest: "",
-  });
-  const [sourceModal, setSourceModal] = useState<SourceModalState | null>(null);
-  const loadRequestRef = useRef(0);
-  const reviewPageRef = useRef(1);
-  const sourceRequestRef = useRef(0);
+  const [sourceModal, setSourceModal] = useState<Review | null>(null);
   const deleteConfirmingRef = useRef(false);
   const onQueryChangeRef = useRef(onQueryChange);
   const lastSyncedQueryRef = useRef((initialQuery || "").trim());
-  const reviewReturnStateRef = useRef(readReviewLibraryReturnState());
+  const [returnState, setReturnState] = useState(readReviewLibraryReturnState);
   const editingTriggerRef = useRef<HTMLButtonElement | null>(null);
   const compareTriggerRef = useRef<HTMLButtonElement | null>(null);
   const sourceTriggerRef = useRef<HTMLButtonElement | null>(null);
   const { confirm, dialog } = useConfirmDialog();
 
-  const loadReviews = useCallback(
-    async ({
-      showLoading = true,
-      append = false,
-    }: { showLoading?: boolean; append?: boolean } = {}) => {
-      const requestId = ++loadRequestRef.current;
-      const nextPage = append ? reviewPageRef.current + 1 : 1;
-      if (append) setLoadingMore(true);
-      else if (showLoading) setLoading(true);
-      else setRefreshing(true);
-      setError("");
-      setErrorStatus(null);
-      try {
-        const result = await api.queryReviews({
-          kind: kindFilter === "all" ? undefined : kindFilter,
-          status: statusFilter === "all" ? undefined : statusFilter,
-          q: query.trim() || undefined,
-          page: nextPage,
-          page_size: REVIEW_PAGE_SIZE,
-        });
-        if (requestId === loadRequestRef.current) {
-          setReviews((current) =>
-            append
-              ? [
-                  ...current,
-                  ...result.reviews.filter(
-                    (review) => !current.some((item) => item.id === review.id),
-                  ),
-                ]
-              : result.reviews,
-          );
-          reviewPageRef.current = result.page;
-          setTotalReviewCount(result.total);
-          setHasMoreReviews(result.has_more);
-          setReviewSummary({
-            draftCount: result.draft_count,
-            confirmedCount: result.confirmed_count,
-            latest: result.latest_generated_at || "",
-          });
-        }
-      } catch (e) {
-        if (requestId === loadRequestRef.current) {
-          setError(api.getErrorMessage(e));
-          setErrorStatus(e instanceof api.ApiError ? e.status : null);
-        }
-      } finally {
-        if (requestId === loadRequestRef.current) {
-          setLoading(false);
-          setRefreshing(false);
-          setLoadingMore(false);
-        }
-      }
-    },
-    [kindFilter, query, statusFilter],
-  );
+  const term = (initialQuery || "").trim();
+  const library = useInfiniteQuery({
+    queryKey: ["reviewLibrary", api.getServerUrl(), kindFilter, statusFilter, term],
+    queryFn: ({ signal, pageParam }) => api.queryReviews({
+      kind: kindFilter === "all" ? undefined : kindFilter,
+      status: statusFilter === "all" ? undefined : statusFilter,
+      q: term || undefined,
+      page: pageParam,
+      page_size: REVIEW_PAGE_SIZE,
+    }, { signal }),
+    initialPageParam: 1,
+    getNextPageParam: (last, _pages, page) => last.has_more ? page + 1 : undefined,
+    staleTime: 30_000,
+  });
+  const reviews = useMemo(() => {
+    const versions = new Map<string, Review>();
+    for (const page of library.data?.pages ?? []) {
+      for (const review of page.reviews) versions.set(review.id, review);
+    }
+    return [...versions.values()];
+  }, [library.data]);
+  const summary = library.data?.pages.at(-1);
+  const reviewSummary = {
+    draftCount: summary?.draft_count ?? 0,
+    confirmedCount: summary?.confirmed_count ?? 0,
+    latest: summary?.latest_generated_at || "",
+  };
+  const totalReviewCount = summary?.total ?? 0;
+  const hasMoreReviews = library.hasNextPage;
+  const loading = library.isPending;
+  const loadingMore = library.isFetchingNextPage;
+  const refreshing = library.isRefetching && !loadingMore;
+  const error = actionError || (library.error ? api.getErrorMessage(library.error) : "");
+  const errorStatus = actionStatus ?? (library.error instanceof api.ApiError ? library.error.status : null);
+  const reload = () => {
+    setError("");
+    setErrorStatus(null);
+    if (library.isFetchNextPageError) void library.fetchNextPage();
+    else void library.refetch();
+  };
 
   useEffect(() => {
     onQueryChangeRef.current = onQueryChange;
@@ -277,6 +254,7 @@ export default function ReviewsPage({
   }, [initialStatus]);
 
   useEffect(() => {
+    if (composing || query.trim() === lastSyncedQueryRef.current) return;
     const delay = query.trim() ? 250 : 0;
     const timeout = window.setTimeout(() => {
       const normalizedQuery = query.trim();
@@ -287,20 +265,23 @@ export default function ReviewsPage({
         lastSyncedQueryRef.current = normalizedQuery;
         onQueryChangeRef.current?.(normalizedQuery);
       }
-      void loadReviews();
+
     }, delay);
     return () => window.clearTimeout(timeout);
-  }, [loadReviews, query]);
+  }, [composing, query]);
 
   useEffect(() => {
     setVisibleMonthCount(MONTH_PAGE_SIZE);
-  }, [kindFilter, query, statusFilter]);
+    setError("");
+    setErrorStatus(null);
+  }, [kindFilter, term, statusFilter]);
 
   useEffect(() => {
-    const saved = reviewReturnStateRef.current;
+    const saved = returnState;
     if (!saved || loading || typeof window === "undefined") return;
     const currentPath = `${window.location.pathname}${window.location.search}`;
     if (saved.path !== currentPath) return;
+    setVisibleMonthCount(saved.visibleMonths ?? MONTH_PAGE_SIZE);
     setExpandedPeriods(
       Object.fromEntries(saved.expandedPeriods.map((key) => [key, true])),
     );
@@ -309,10 +290,13 @@ export default function ReviewsPage({
         .querySelector<HTMLElement>("main")
         ?.scrollTo({ top: saved.scrollTop, behavior: "auto" });
       removeSessionStorage(reviewLibraryReturnStorageKey);
-      reviewReturnStateRef.current = null;
+      if (saved.sourceId) {
+        document.querySelector<HTMLElement>(`[data-period-id="${CSS.escape(saved.sourceId)}"] h3 button`)?.focus({ preventScroll: true });
+      }
+      setReturnState(null);
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [loading]);
+  }, [loading, returnState]);
 
   const monthGroups = useMemo(() => groupReviewsByMonth(reviews), [reviews]);
   const nextDraft = reviews.find(review => review.status === "draft");
@@ -325,7 +309,7 @@ export default function ReviewsPage({
   const jumpToMonth = (month: string) => {
     const target = document.getElementById(`review-month-${month}`);
     target?.focus({ preventScroll: true });
-    target?.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    target?.scrollIntoView({ block: "start", behavior: scrollBehavior() });
   };
 
   const changeKind = (value: string) => {
@@ -360,6 +344,17 @@ export default function ReviewsPage({
     setEditContent(review.content);
   };
 
+  useEffect(() => {
+    if (!reviewId) return;
+    const controller = new AbortController();
+    void api.getReview(reviewId, {signal:controller.signal}).then(review => {
+      if (!controller.signal.aborted) openEditor(review, undefined, true);
+    }).catch(error => {
+      if (!controller.signal.aborted) toast.error(api.getErrorMessage(error));
+    });
+    return () => controller.abort();
+  },[reviewId]);
+
   const saveReview = async (status?: ReviewStatus): Promise<boolean> => {
     if (!editingReview || saving || reviewAction) return false;
     setSaving(true);
@@ -374,7 +369,7 @@ export default function ReviewsPage({
       setEditingReview(updated);
       setEditTitle(updated.title);
       setEditContent(updated.content);
-      await loadReviews({ showLoading: false });
+      await invalidateReviewQueries(client, updated);
       toast.success(
         status === "confirmed"
           ? "已确认此复盘版本"
@@ -409,8 +404,8 @@ export default function ReviewsPage({
       setError("");
       setErrorStatus(null);
       await api.deleteReview(review.id);
-      if (editingReview?.id === review.id) setEditingReview(null);
-      await loadReviews({ showLoading: false });
+      if (editingReview?.id === review.id) { setEditingReview(null); if (reviewId) onCloseLinkedReview?.(); }
+      await invalidateReviewQueries(client, review);
       toast.success(`已删除「${review.title}」v${review.version}`);
       return true;
     } catch (e) {
@@ -439,7 +434,7 @@ export default function ReviewsPage({
         setEditTitle(updated.title);
         setEditContent(updated.content);
       }
-      await loadReviews({ showLoading: false });
+      await invalidateReviewQueries(client, review);
       toast.success(`已确认「${review.title}」v${review.version}`);
       return true;
     } catch (e) {
@@ -470,14 +465,19 @@ export default function ReviewsPage({
         source_date: review.period_end,
         max_cards: review.kind === "monthly" ? 12 : 8,
       });
+      if (cards.length) {
+        for (const queryKey of [api.knowledgeQueryKeys.cardsRoot, api.knowledgeQueryKeys.tags, api.knowledgeQueryKeys.labelsRoot, api.knowledgeQueryKeys.spaces]) {
+          void client.invalidateQueries({ queryKey });
+        }
+      }
       setNotice(
         cards.length
           ? skipped > 0
-            ? `已从「${review.title}」提取 ${cards.length} 张新草稿，跳过 ${skipped} 张与已有卡片重复。`
-            : `已从「${review.title}」提取 ${cards.length} 张知识卡片草稿，可到知识工作台确认。`
+            ? `已从「${review.title}」提取 ${cards.length} 条新草稿，跳过 ${skipped} 条重复内容。`
+            : `已从「${review.title}」提取 ${cards.length} 条知识草稿，可到知识库确认。`
           : skipped > 0
             ? `这份复盘的 ${skipped} 个知识点已沉淀过，无需重复提取。`
-            : "这份复盘里没有足够稳定的知识卡片。",
+            : "这份复盘里暂时没有适合提取的知识条目。",
       );
       setNoticeHasAction(cards.length > 0);
     } catch (e) {
@@ -520,90 +520,14 @@ export default function ReviewsPage({
     [confirm],
   );
 
-  const openSources = async (
+  const openSources = (
     review: Review,
     event?: React.MouseEvent<HTMLButtonElement> | HTMLButtonElement | null,
   ) => {
     if (event) sourceTriggerRef.current = event instanceof HTMLButtonElement ? event : event.currentTarget;
-    const requestId = ++sourceRequestRef.current;
-    setSourceModal({
-      review,
-      articles: [],
-      sourceReviews: [],
-      failedCount: 0,
-      loading: true,
-      error: "",
-    });
-    const ids =
-      review.kind === "weekly"
-        ? review.source_article_ids
-        : review.source_review_ids;
-    if (ids.length === 0) {
-      setSourceModal({
-        review,
-        articles: [],
-        sourceReviews: [],
-        failedCount: 0,
-        loading: false,
-        error: "这份复盘没有可定位的来源。",
-      });
-      return;
-    }
-
-    if (review.kind === "weekly") {
-      const results = await Promise.allSettled(
-        ids.map((id) => api.getArticle(id)),
-      );
-      if (requestId !== sourceRequestRef.current) return;
-      const articles = results.flatMap((result) =>
-        result.status === "fulfilled" ? [result.value] : [],
-      );
-      const failedCount = results.length - articles.length;
-      setSourceModal({
-        review,
-        articles,
-        sourceReviews: [],
-        failedCount,
-        loading: false,
-        error:
-          failedCount > 0
-            ? `${failedCount} 个来源暂时无法加载，可能已被删除。`
-            : "",
-      });
-      return;
-    }
-
-    const results = await Promise.allSettled(
-      ids.map((id) => api.getReview(id)),
-    );
-    if (requestId !== sourceRequestRef.current) return;
-    const sourceReviews = results.flatMap((result) =>
-      result.status === "fulfilled" ? [result.value] : [],
-    );
-    const failedCount = results.length - sourceReviews.length;
-    setSourceModal({
-      review,
-      articles: [],
-      sourceReviews,
-      failedCount,
-      loading: false,
-      error:
-        failedCount > 0
-          ? `${failedCount} 个来源暂时无法加载，可能已被删除。`
-          : "",
-    });
+    setSourceModal(review);
   };
-
-  const retrySources = () => {
-    if (sourceModal) void openSources(sourceModal.review);
-  };
-
-  const closeSources = () => {
-    // Invalidate the pending batch before unmounting the dialog. A slow source
-    // request must not resurrect a modal the user has already dismissed.
-    sourceRequestRef.current += 1;
-    setSourceModal(null);
-  };
+  const closeSources = () => setSourceModal(null);
 
   const openSourceArticle = (article: api.Article) => {
     closeSources();
@@ -617,6 +541,8 @@ export default function ReviewsPage({
         reviewLibraryReturnStorageKey,
         JSON.stringify({
           path: returnTo,
+          visibleMonths: visibleMonthCount,
+          sourceId: sourceModal?.id,
           expandedPeriods: Object.entries(expandedPeriods)
             .filter(([, expanded]) => expanded)
             .map(([key]) => key),
@@ -646,12 +572,14 @@ export default function ReviewsPage({
           <Input ref={searchRef} id="review-library-search" type="search"
             aria-label="搜索复盘标题、正文、周期或模型" placeholder="搜索标题、正文、周期或模型"
             value={query} onChange={event => setQuery(event.target.value)}
-            onKeyDown={event => { if (event.key === "Escape") setQuery(""); }} />
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={event => { setQuery(event.currentTarget.value); setComposing(false); }}
+            onKeyDown={event => { if (!event.nativeEvent.isComposing && event.key === "Escape") setQuery(""); }} />
           {query && <IconButton label="清除复盘搜索" variant="ghost"
             onClick={() => { setQuery(""); searchRef.current?.focus(); }}><X size={16}/></IconButton>}
         </div>
         <IconButton label="刷新复盘列表" variant="ghost" disabled={loading || refreshing || loadingMore}
-          onClick={() => void loadReviews({ showLoading: false })}>
+          onClick={reload}>
           <RefreshCw size={17} className={refreshing ? "animate-spin" : ""} />
         </IconButton>
         <Button variant="primary" asChild>
@@ -664,7 +592,7 @@ export default function ReviewsPage({
             message={error}
             onRetry={
               reviews.length > 0
-                ? () => void loadReviews({ showLoading: false })
+                ? reload
                 : undefined
             }
             retrying={refreshing}
@@ -698,9 +626,9 @@ export default function ReviewsPage({
       <div className="rc-toolbar">
         <Tabs value={kindFilter} onValueChange={changeKind}>
           <TabsList aria-label="复盘类型">
-            <TabsTrigger value="all">全部周期</TabsTrigger>
-            <TabsTrigger value="weekly">周复盘</TabsTrigger>
-            <TabsTrigger value="monthly">月复盘</TabsTrigger>
+            <TabsTrigger value="all" aria-controls="period-results">全部周期</TabsTrigger>
+            <TabsTrigger value="weekly" aria-controls="period-results">周复盘</TabsTrigger>
+            <TabsTrigger value="monthly" aria-controls="period-results">月复盘</TabsTrigger>
           </TabsList>
         </Tabs>
         <Select value={statusFilter} onValueChange={changeStatus}>
@@ -719,7 +647,7 @@ export default function ReviewsPage({
         </div>
       )}
       <div className="rc-layout">
-        <section className="rc-main" aria-label="复盘列表">
+        <section className="rc-main" id="period-results" role="tabpanel" aria-label="复盘列表">
           <div className="reviews-content-stage min-w-0 min-h-[320px]">
             {loading ? (
               <LoadingState label="加载复盘..." rows={3} />
@@ -745,7 +673,7 @@ export default function ReviewsPage({
                     {error && reviews.length === 0 && (
                       <button
                         type="button"
-                        onClick={() => void loadReviews({ showLoading: false })}
+                        onClick={reload}
                         disabled={loading || refreshing}
                         aria-busy={refreshing}
                         className="ui-button-primary disabled:cursor-wait"
@@ -822,10 +750,10 @@ export default function ReviewsPage({
                     </section>
                   ))}
                 </div>
-                {(canRevealMoreMonths || hasMoreReviews) && (
+                {(canRevealMoreMonths || (hasMoreReviews && !library.isFetchNextPageError)) && (
                   <Button className="rc-more" loading={loadingMore} onClick={() => {
                     if (canRevealMoreMonths) setVisibleMonthCount(count => count + MONTH_PAGE_SIZE);
-                    else void loadReviews({ showLoading: false, append: true });
+                    else void library.fetchNextPage();
                   }}>
                     {canRevealMoreMonths ? "显示更早月份" : `加载更早复盘（${reviews.length} / ${totalReviewCount}）`}
                     <ChevronDown size={16}/>
@@ -896,9 +824,10 @@ export default function ReviewsPage({
           readOnly={viewerReadOnly}
           onClose={() => {
             setEditingReview(null);
+            if (reviewId) onCloseLinkedReview?.();
             setViewerReadOnly(false);
           }}
-          onRestoreFocus={() => editingTriggerRef.current?.focus()}
+          onRestoreFocus={() => editingTriggerRef.current?.focus({ preventScroll: true })}
         />
       )}
       {comparePair && (
@@ -908,17 +837,16 @@ export default function ReviewsPage({
           versions={comparePair.versions}
           partial={comparePair.partial}
           onClose={() => setComparePair(null)}
-          onRestoreFocus={() => compareTriggerRef.current?.focus()}
+          onRestoreFocus={() => compareTriggerRef.current?.focus({ preventScroll: true })}
         />
       )}
       {sourceModal && (
         <ReviewSourcesModal
-          state={sourceModal}
+          review={sourceModal}
           onClose={closeSources}
-          onRetry={retrySources}
           onOpenArticle={openSourceArticle}
           onOpenReview={openSourceReview}
-          onRestoreFocus={() => sourceTriggerRef.current?.focus()}
+          onRestoreFocus={() => sourceTriggerRef.current?.focus({ preventScroll: true })}
         />
       )}
       {dialog}
@@ -970,7 +898,7 @@ function PeriodCard({
       : latest.source_review_ids.length;
   const versionsId = `review-versions-${period.key.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
   return (
-    <article className="rc-period" data-kind={period.kind}>
+    <article className="rc-period" data-kind={period.kind} data-period-id={latest.id}>
       <div className="rc-book" aria-hidden="true">
         <BookOpenText size={22} strokeWidth={1.6} />
         <span>{period.kind === "weekly" ? "周" : "月"}</span>
@@ -1117,7 +1045,7 @@ function ReviewCompareModal({
       <Dialog.Portal>
         <Dialog.Overlay className="ui-overlay fixed inset-0 z-50 data-[state=open]:animate-fade-in" />
         <Dialog.Content
-          className="ui-modal-surface fixed inset-x-3 bottom-3 z-50 flex w-[calc(100%-1.5rem)] min-w-0 max-h-[min(92dvh,860px)] max-w-6xl flex-col overflow-hidden outline-hidden sm:left-1/2 sm:right-auto sm:top-1/2 sm:bottom-auto sm:w-[calc(100%-1.5rem)] sm:-translate-x-1/2 sm:-translate-y-1/2"
+          className="rc-compare ui-modal-surface fixed inset-x-3 bottom-3 z-50 flex w-[calc(100%-1.5rem)] min-w-0 max-h-[min(92dvh,860px)] max-w-6xl flex-col overflow-hidden outline-hidden sm:left-1/2 sm:right-auto sm:top-1/2 sm:bottom-auto sm:w-[calc(100%-1.5rem)] sm:-translate-x-1/2 sm:-translate-y-1/2"
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             onRestoreFocus();
@@ -1150,7 +1078,7 @@ function ReviewCompareModal({
             </Dialog.Close>
           </div>
           {versions.length > 2 && (
-            <div className="ui-soft-divider grid gap-3 border-b px-4 py-3 sm:grid-cols-2 sm:px-5">
+            <div className="rc-version-pickers ui-soft-divider grid grid-cols-2 gap-3 border-b px-4 py-3 sm:px-5">
               <label className="min-w-0 text-xs font-semibold text-[var(--ui-text-muted)]">
                 主版本
                 <SelectField
@@ -1183,17 +1111,23 @@ function ReviewCompareModal({
                   ))}
                 </SelectField>
               </label>
-              <p className="text-[11px] font-normal leading-5 text-[var(--ui-text-subtle)] sm:col-span-2">
-                {partial
-                  ? `当前只加载了这组复盘的 ${versions.length} 个版本；加载更早复盘后，才能继续选择更早版本。`
-                  : "可选择任意两个已加载版本，核对内容变化和确认状态。"}
-              </p>
+              {partial && <p className="col-span-2 text-xs text-[var(--ui-text-muted)]">
+                仅显示已加载的 {versions.length} 个版本。
+              </p>}
             </div>
           )}
-          <div className="grid min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto md:grid-cols-2">
-            <ComparePane label="主版本" review={currentReview} accent />
-            <ComparePane label="对比版本" review={previousReview} />
-          </div>
+          <Tabs defaultValue="current" className="rc-comparison">
+            <TabsList aria-label="切换复盘版本" className="rc-compare-tabs">
+              <TabsTrigger value="current">主版本 v{currentReview.version}</TabsTrigger>
+              <TabsTrigger value="previous">对比版本 v{previousReview.version}</TabsTrigger>
+            </TabsList>
+            <TabsContent value="current" forceMount className="rc-compare-pane" key={"current-" + currentReview.id}>
+              <ComparePane label="主版本" review={currentReview} accent />
+            </TabsContent>
+            <TabsContent value="previous" forceMount className="rc-compare-pane" key={"previous-" + previousReview.id}>
+              <ComparePane label="对比版本" review={previousReview} />
+            </TabsContent>
+          </Tabs>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
@@ -1209,14 +1143,11 @@ function ComparePane({
   review: Review;
   accent?: boolean;
 }) {
+  const body = useMemo(() => reviewBodyContent(review.kind, review.title, review.content), [review]);
+  const length = useMemo(() => contentLength(body), [body]);
   return (
-    <section
-      className={[
-        "ui-soft-divider min-w-0 min-h-[280px] border-t p-4 sm:min-h-[360px] md:border-l md:border-t-0",
-        accent ? "border-t-0 md:border-l-0" : "",
-      ].join(" ")}
-    >
-      <div className="mb-3 flex flex-wrap items-center gap-2">
+    <section>
+      <div className="rc-compare-label">
         <span
           className={[
             "rounded-full px-2.5 py-1 text-[11px] font-semibold",
@@ -1229,40 +1160,45 @@ function ComparePane({
         <span className="text-xs text-[var(--ui-text-subtle)]">
           v{review.version}
         </span>
+        <span className="ml-auto text-xs text-[var(--ui-text-muted)]">{length.toLocaleString()} 字</span>
       </div>
-      <h4 className="mb-3 break-words text-sm font-semibold text-[var(--ui-text)]">
+      <h4 className="rc-compare-title">
         {review.title || "（无标题）"}
       </h4>
-      <div className="ui-panel-muted min-w-0 max-w-none p-3">
-        <MarkdownContent
-          content={reviewBodyContent(review.kind, review.title, review.content)}
-        />
-      </div>
+      <DeferredMarkdown content={body} />
     </section>
   );
 }
 
 function ReviewSourcesModal({
-  state,
+  review,
   onClose,
-  onRetry,
   onOpenArticle,
   onOpenReview,
   onRestoreFocus,
 }: {
-  state: SourceModalState;
+  review: Review;
   onClose: () => void;
-  onRetry: () => void;
   onOpenArticle: (article: api.Article) => void;
   onOpenReview: (review: Review) => void;
   onRestoreFocus: () => void;
 }) {
   const headingRef = useRef<HTMLHeadingElement>(null);
-  const isWeekly = state.review.kind === "weekly";
-  const sourceCount = isWeekly
-    ? state.review.source_article_ids.length
-    : state.review.source_review_ids.length;
-  const loadedCount = state.articles.length + state.sourceReviews.length;
+  const isWeekly = review.kind === "weekly";
+  const articleQueries = useQueries({
+    queries: isWeekly ? [...new Set(review.source_article_ids)].map(articleDetailQuery) : [],
+  });
+  const reviewQueries = useQueries({
+    queries: isWeekly ? [] : [...new Set(review.source_review_ids)].map(reviewDocumentQuery),
+  });
+  const sources = [...articleQueries, ...reviewQueries];
+  const articles = articleQueries.flatMap(source => source.data ? [source.data] : []);
+  const sourceReviews = reviewQueries.flatMap(source => source.data ? [source.data] : []);
+  const loading = sources.some(source => source.isFetching);
+  const failed = sources.filter(source => source.isError);
+  const onRetry = () => { for (const source of failed) void source.refetch(); };
+  const sourceCount = sources.length;
+  const loadedCount = articles.length + sourceReviews.length;
 
   return (
     <Dialog.Root
@@ -1297,8 +1233,8 @@ function ReviewSourcesModal({
                 </h2>
               </Dialog.Title>
               <Dialog.Description className="mt-1 break-words text-xs leading-5 text-[var(--ui-text-subtle)]">
-                {isWeekly ? "周复盘" : "月复盘"} · {state.review.period_start}{" "}
-                至 {state.review.period_end} · 共 {sourceCount}{" "}
+                {isWeekly ? "周复盘" : "月复盘"} · {review.period_start}{" "}
+                至 {review.period_end} · 共 {sourceCount}{" "}
                 {isWeekly ? "篇今日记录" : "个周期回顾"}
               </Dialog.Description>
             </div>
@@ -1315,7 +1251,7 @@ function ReviewSourcesModal({
           </div>
 
           <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-4 py-4 sm:px-5">
-            {state.loading ? (
+            {loading && !loadedCount ? (
               <div
                 className="ui-panel-muted flex min-h-32 items-center justify-center gap-2 text-sm text-[var(--ui-text-muted)]"
                 role="status"
@@ -1329,28 +1265,29 @@ function ReviewSourcesModal({
               </div>
             ) : (
               <>
-                {state.error && (
+                {failed.length > 0 && (
                   <div
                     className="ui-alert-bad mb-3 flex flex-wrap items-center justify-between gap-2"
                     role="alert"
                   >
-                    <span>{state.error}</span>
+                    <span>{failed.length} 个来源暂时无法加载。</span>
                     <button
                       type="button"
-                      onClick={onRetry}
+                      onClick={onRetry} disabled={loading}
                       className="font-semibold underline underline-offset-2"
                     >
                       重试
                     </button>
                   </div>
                 )}
+                {loading && <p className="mb-3 text-sm text-[var(--ui-text-muted)]" role="status">已读取 {loadedCount} / {sourceCount} 个来源</p>}
                 {loadedCount === 0 ? (
                   <div className="ui-panel-muted flex min-h-32 items-center justify-center px-4 text-center text-sm text-[var(--ui-text-subtle)]">
                     暂时没有可打开的来源。
                   </div>
                 ) : (
                   <ul className="space-y-2" aria-label="复盘来源列表">
-                    {state.articles.map((article) => (
+                    {articles.map((article) => (
                       <li
                         key={article.id}
                         className="ui-panel-muted flex flex-col gap-3 rounded-xl p-3 sm:flex-row sm:items-center sm:justify-between"
@@ -1377,7 +1314,7 @@ function ReviewSourcesModal({
                         </button>
                       </li>
                     ))}
-                    {state.sourceReviews.map((review) => (
+                    {sourceReviews.map((review) => (
                       <li
                         key={review.id}
                         className="ui-panel-muted flex flex-col gap-3 rounded-xl p-3 sm:flex-row sm:items-center sm:justify-between"

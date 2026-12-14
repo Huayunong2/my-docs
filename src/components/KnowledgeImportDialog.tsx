@@ -3,10 +3,10 @@ import { Checkbox } from "./ui/checkbox";
 import CandidateOrganizer from "./knowledge/CandidateOrganizer";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import CodeMirror from "@uiw/react-codemirror";
-import { json } from "@codemirror/lang-json";
-import { markdown } from "@codemirror/lang-markdown";
-import { EditorView } from "@codemirror/view";
+import type { EditorView } from "@codemirror/view";
+import { useQuery } from "@tanstack/react-query";
+import DeferredEditor from "./workspace/DeferredEditor";
+import { characterCount } from "../lib/textMetrics";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -155,10 +155,6 @@ function withDefaultSpace(
   return { ...card, projects };
 }
 
-function formatCharCount(value: string) {
-  return `${[...value].length.toLocaleString()} / ${MAX_SOURCE_CHARS.toLocaleString()} 字`;
-}
-
 export default function KnowledgeImportDialog({
   open,
   onOpenChange,
@@ -206,11 +202,29 @@ export default function KnowledgeImportDialog({
   const [retryingChunks, setRetryingChunks] = useState(false);
   const [cancellingJob, setCancellingJob] = useState(false);
   const [aiError, setAiError] = useState("");
-  const [aiConfig, setAiConfig] = useState<api.AiConfig | null>(null);
-  const [aiRouting, setAiRouting] = useState<api.AiRoutingConfig | null>(null);
-  const [routingError, setRoutingError] = useState("");
-  const [configLoading, setConfigLoading] = useState(false);
-  const [configError, setConfigError] = useState("");
+  const needsAI = open && entryStep === "content" && mode === "ai" && aiStage === "input";
+  const config = useQuery({
+    queryKey: ["importConfig", api.getServerUrl()],
+    queryFn: ({ signal }) => api.getAiConfig({ signal }),
+    enabled: needsAI,
+    gcTime: 0,
+  });
+  const routing = useQuery({
+    queryKey: ["importRouting", api.getServerUrl()],
+    queryFn: ({ signal }) => api.getAiRouting({ signal }),
+    enabled: needsAI,
+    gcTime: 0,
+  });
+  const aiConfig = config.data;
+  const aiRouting = routing.data;
+  const configLoading = config.isFetching;
+  const configError = config.error ? api.getErrorMessage(config.error) : "";
+  const routingError = routing.error ? api.getErrorMessage(routing.error) : "";
+  const editorRef = useRef<EditorView | null>(null);
+  const fileRequest = useRef(0);
+  const [readingFile, setReadingFile] = useState(false);
+  const aiSource = useMemo(() => aiRaw.trim(), [aiRaw]);
+  const sourceCharCount = useMemo(() => characterCount(aiSource), [aiSource]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const jobPollTimerRef = useRef<ReturnType<typeof window.setTimeout> | null>(
     null,
@@ -220,12 +234,25 @@ export default function KnowledgeImportDialog({
   aiCandidatesRef.current = aiCandidates;
   selectedCandidateIdsRef.current = selectedCandidateIds;
 
+  // Keep typing immediate. A large file must pass validation for the current
+  // editor value before either preview or import can be submitted.
+  const [settledText, setSettledText] = useState("");
+  const large = manualRaw.length > 4096;
+  useEffect(() => {
+    if (!large) {
+      setSettledText("");
+      return;
+    }
+    const timer = window.setTimeout(() => setSettledText(manualRaw), 140);
+    return () => window.clearTimeout(timer);
+  }, [large, manualRaw]);
+  const validating = large && manualRaw !== settledText;
   const manualParsed = useMemo(() => {
+    if (mode !== "manual" || validating || readingFile) return { rows: [], error: "" };
     if (manualFormat === "json") return parseKnowledgeCardImport(manualRaw);
-    if (manualFormat === "markdown")
-      return parseKnowledgeCardMarkdownImport(manualRaw);
+    if (manualFormat === "markdown") return parseKnowledgeCardMarkdownImport(manualRaw);
     return parseKnowledgeCardTextImport(manualRaw, singleTitle);
-  }, [manualFormat, manualRaw, singleTitle]);
+  }, [mode, manualFormat, manualRaw, singleTitle, validating, readingFile]);
   const manualValidRows = useMemo(
     () => manualParsed.rows.filter((row) => row.card),
     [manualParsed.rows],
@@ -333,17 +360,9 @@ export default function KnowledgeImportDialog({
       setRetryingChunks(false);
       setCancellingJob(false);
       setAiError("");
-      setAiConfig(null);
-      setAiRouting(null);
-      setRoutingError("");
-      setConfigError("");
+      setReadingFile(false);
       return;
     }
-
-    let cancelled = false;
-    setConfigLoading(true);
-    setConfigError("");
-    setRoutingError("");
     const savedJobId = readStoredJobId();
     if (savedJobId) {
       setAiJobId(savedJobId);
@@ -371,28 +390,7 @@ export default function KnowledgeImportDialog({
         removeSessionStorage(importSourceReturnKey);
       }
     }
-    api
-      .getAiConfig()
-      .then((config) => {
-        if (!cancelled) setAiConfig(config);
-      })
-      .catch((error) => {
-        if (!cancelled) setConfigError(api.getErrorMessage(error));
-      })
-      .finally(() => {
-        if (!cancelled) setConfigLoading(false);
-      });
-    api
-      .getAiRouting()
-      .then((routing) => {
-        if (!cancelled) setAiRouting(routing);
-      })
-      .catch((error) => {
-        if (!cancelled) setRoutingError(api.getErrorMessage(error));
-      });
-    return () => {
-      cancelled = true;
-    };
+    return () => { fileRequest.current++; };
   }, [open]);
 
   useEffect(() => {
@@ -436,7 +434,13 @@ export default function KnowledgeImportDialog({
     };
   }, [open, aiJobId, jobPollNonce]);
 
+  const cancelFile = () => {
+    fileRequest.current++;
+    setReadingFile(false);
+  };
+
   const switchMode = (next: string) => {
+    cancelFile();
     setMode(next as ImportMode);
     setEntryStep("content");
     setManualReview(false);
@@ -466,14 +470,18 @@ export default function KnowledgeImportDialog({
   };
 
   const loadFile = async (file: File | undefined) => {
-    if (!file) return;
+    if (!file || saving || aiBusy) return;
+    const request = ++fileRequest.current;
     const fileError = importFileError(file, mode);
     if (fileError) {
+      setReadingFile(false);
       toast.error(fileError, { duration: 3000 });
       return;
     }
+    setReadingFile(true);
     try {
       const text = await file.text();
+      if (request !== fileRequest.current) return;
       setFileName(file.name);
       if (mode === "ai") {
         setAiRaw(text);
@@ -496,11 +504,14 @@ export default function KnowledgeImportDialog({
       }
       toast.success(`已读取 ${file.name}。`, { duration: 2200 });
     } catch {
-      toast.error("文件读取失败，请改用一次性粘贴。", { duration: 3000 });
+      if (request === fileRequest.current) toast.error("文件读取失败，请重新选择文件或粘贴内容。", { duration: 3000 });
+    } finally {
+      if (request === fileRequest.current) setReadingFile(false);
     }
   };
 
   const updateAiSource = (value: string) => {
+    cancelFile();
     setAiRaw(value);
     if (aiStage === "review") {
       setAiStage("input");
@@ -514,12 +525,12 @@ export default function KnowledgeImportDialog({
 
   const analyze = async () => {
     if (aiBusy || saving) return;
-    const content = aiRaw.trim();
+    if (readingFile) return;
+    const content = aiSource;
     if (!content) {
       setAiError("请先选择 Markdown / TXT 文件，或把文档粘贴到左侧。 ");
       return;
     }
-    const sourceCharCount = [...content].length;
     if (sourceCharCount > MAX_SOURCE_CHARS) {
       setAiError(
         `文档过长（${sourceCharCount.toLocaleString()} 字），当前最多支持 ${MAX_SOURCE_CHARS.toLocaleString()} 字。`,
@@ -634,7 +645,7 @@ export default function KnowledgeImportDialog({
             selectedCandidateIds.includes(candidate.id),
           )
         : manualValidRows.flatMap((row) => (row.card ? [row.card] : []));
-    if (!sourceCards.length || saving) return;
+    if (!sourceCards.length || saving || readingFile || (mode === "manual" && validating)) return;
     if (hasIncompleteImportCandidates(sourceCards)) {
       toast.error("请补全所选知识条目的标题和正文。");
       return;
@@ -688,7 +699,7 @@ export default function KnowledgeImportDialog({
       : "light";
 
   const requestOpenSettings = () => {
-    if (aiRaw.trim()) {
+    if (aiSource) {
       const saved = writeSessionStorage(
         importSourceReturnKey,
         JSON.stringify({ content: aiRaw, name: fileName, space: defaultSpace }),
@@ -711,7 +722,7 @@ export default function KnowledgeImportDialog({
     );
   const dirtyInput = !!(
     manualRaw.trim() ||
-    aiRaw.trim() ||
+    aiSource ||
     aiCandidates.length
   );
   const requestClose = () => {
@@ -869,21 +880,16 @@ export default function KnowledgeImportDialog({
                       className="min-h-[300px] min-w-0 w-full flex-1 overflow-auto"
                       aria-label="待分析的文档内容"
                     >
-                      <CodeMirror
+                      <DeferredEditor
                         value={aiRaw}
                         onChange={updateAiSource}
-                        extensions={[markdown(), EditorView.lineWrapping]}
+                        editorRef={editorRef}
                         placeholder={
                           "# 我的学习笔记\n\n把 Markdown 或普通文字放在这里，AI 会按章节提炼可复习的知识点。"
                         }
                         theme={editorTheme}
                         minHeight="300px"
-                        basicSetup={{
-                          lineNumbers: false,
-                          foldGutter: false,
-                          highlightActiveLine: false,
-                        }}
-                        aria-label="待分析的文档内容"
+                        label="待分析的文档内容"
                       />
                     </div>
                     <div className="ui-soft-divider flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-3.5 py-2.5 text-[11px]">
@@ -901,12 +907,12 @@ export default function KnowledgeImportDialog({
                       </span>
                       <span
                         className={
-                          aiRaw.length > MAX_SOURCE_CHARS
+                          sourceCharCount > MAX_SOURCE_CHARS
                             ? "font-medium text-[var(--ui-danger-text)]"
                             : "text-[var(--ui-text-subtle)]"
                         }
                       >
-                        {formatCharCount(aiRaw)}
+                        {readingFile ? "正在读取文件…" : `${sourceCharCount.toLocaleString()} / ${MAX_SOURCE_CHARS.toLocaleString()} 字`}
                       </span>
                     </div>
                   </section>
@@ -1167,25 +1173,26 @@ export default function KnowledgeImportDialog({
                 <div className="ki-format-tools mb-3 flex flex-wrap items-center justify-between gap-2">
                   <Tabs
                     value={manualFormat}
-                    onValueChange={(value) =>
-                      setManualFormat(value as ManualFormat)
-                    }
+                    onValueChange={value => { cancelFile(); setManualFormat(value as ManualFormat); }}
                   >
                     <TabsList aria-label="手动导入格式">
                       <TabsTrigger
                         value="json"
+                        aria-controls="knowledge-manual-import"
                         className="h-11 min-h-11 px-2.5 text-[11px] md:h-8 md:min-h-8"
                       >
                         JSON
                       </TabsTrigger>
                       <TabsTrigger
                         value="markdown"
+                        aria-controls="knowledge-manual-import"
                         className="h-11 min-h-11 px-2.5 text-[11px] md:h-8 md:min-h-8"
                       >
                         条目 Markdown
                       </TabsTrigger>
                       <TabsTrigger
                         value="text"
+                        aria-controls="knowledge-manual-import"
                         className="h-11 min-h-11 px-2.5 text-[11px] md:h-8 md:min-h-8"
                       >
                         单条文本
@@ -1225,7 +1232,7 @@ export default function KnowledgeImportDialog({
                   </div>
                 </div>
 
-                <div className="ki-manual-layout">
+                <div className="ki-manual-layout" id="knowledge-manual-import" role="tabpanel" aria-label="手动导入内容">
                   <section className="ki-source-editor ui-editor-surface ui-code-editor flex min-h-[420px] min-w-0 flex-col overflow-hidden">
                     <div className="ui-soft-divider flex shrink-0 items-start justify-between gap-3 border-b px-3.5 py-3">
                       <div className="min-w-0">
@@ -1269,26 +1276,22 @@ export default function KnowledgeImportDialog({
                     )}
                     {manualFormat === "json" ? (
                       <div className="min-h-[260px] min-w-0 w-full flex-1 overflow-auto">
-                        <CodeMirror
+                        <DeferredEditor
                           value={manualRaw}
-                          onChange={setManualRaw}
-                          extensions={[json(), EditorView.lineWrapping]}
+                          onChange={value => { cancelFile(); setManualRaw(value); }}
+                          format="json" editorRef={editorRef}
                           placeholder={
                             '{"cards":[{"card_type":"concept","title":"...","content":"..."}]}'
                           }
                           theme={editorTheme}
                           minHeight="260px"
-                          basicSetup={{
-                            foldGutter: false,
-                            highlightActiveLine: true,
-                          }}
-                          aria-label="JSON 导入内容"
+                          label="JSON 导入内容"
                         />
                       </div>
                     ) : (
                       <Textarea
                         value={manualRaw}
-                        onChange={(event) => setManualRaw(event.target.value)}
+                        onChange={event => { cancelFile(); setManualRaw(event.target.value); }}
                         placeholder={
                           manualFormat === "markdown"
                             ? "## 什么是复利？\n\n复利是本金和利息共同参与下一轮收益计算的增长方式。\n\n标签：金融, 基础\n空间：投资学习"
@@ -1311,8 +1314,8 @@ export default function KnowledgeImportDialog({
                         <h2 className="text-xs font-semibold text-[var(--ui-text)]">
                           导入预览
                         </h2>
-                        <p className="mt-1 text-[11px] text-[var(--ui-text-subtle)]">
-                          {manualValidRows.length
+                        <p className="mt-1 text-xs text-[var(--ui-text-muted)]" role="status">
+                          {readingFile ? "正在读取文件…" : validating ? "正在校验…" : manualValidRows.length
                             ? `可导入 ${manualValidRows.length} 个`
                             : "输入内容后显示校验结果"}
                           {manualInvalidRows.length
@@ -1389,7 +1392,7 @@ export default function KnowledgeImportDialog({
                       setManualReview(false);
                     else if (mode === "ai" && aiStage !== "input")
                       returnToInput();
-                    else setEntryStep("choose");
+                    else { cancelFile(); setEntryStep("choose"); }
                   }}
                 >
                   <ArrowLeft size={14} />
@@ -1413,8 +1416,8 @@ export default function KnowledgeImportDialog({
                     disabled={
                       aiBusy ||
                       configLoading ||
-                      !aiRaw.trim() ||
-                      [...aiRaw].length > MAX_SOURCE_CHARS ||
+                      readingFile || !aiSource ||
+                      sourceCharCount > MAX_SOURCE_CHARS ||
                       !aiReady
                     }
                     onClick={() => void analyze()}
@@ -1746,6 +1749,7 @@ function PreviewRows({
     error?: string;
   }>;
 }) {
+  const [expanded, setExpanded] = useState<number | null>(null);
   return (
     <div className="ui-editor-surface max-h-[310px] divide-y divide-[var(--ui-border)] overflow-y-auto">
       {rows.map((row) => (
@@ -1777,11 +1781,20 @@ function PreviewRows({
               className={
                 row.error
                   ? "mt-1 text-[11px] leading-4 text-[var(--ui-danger-text)]"
-                  : "mt-1 line-clamp-2 text-[11px] leading-4 text-[var(--ui-text-subtle)]"
+                  : expanded === row.index
+                    ? "mt-1 whitespace-pre-wrap wrap-anywhere text-sm leading-6 text-[var(--ui-text)]"
+                    : "mt-1 line-clamp-2 wrap-anywhere text-xs leading-5 text-[var(--ui-text-muted)]"
               }
             >
-              {row.error || row.card?.content}
+              {row.error || (expanded === row.index ? row.card?.content : row.card?.content.slice(0, 180))}
             </p>
+            {row.card && (row.card.content.length > 30 || row.card.content.includes("\n")) && (
+              <button type="button" className="ui-button-ghost min-h-11 px-2 text-xs md:min-h-8"
+                aria-expanded={expanded === row.index} aria-label={`${expanded === row.index ? "收起" : "查看"}第 ${row.index + 1} 条正文`}
+                onClick={() => setExpanded(current => current === row.index ? null : row.index)}>
+                {expanded === row.index ? "收起正文" : "查看全文"}
+              </button>
+            )}
           </div>
         </div>
       ))}

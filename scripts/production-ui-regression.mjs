@@ -227,6 +227,7 @@ let records = Array.from({ length: 45 }, (_, i) => {
   };
 });
 let recordTrash = [];
+let sourceDelay = null;
 let statsFail = false;
 let statsReviewKinds = null;
 let summaryFail = false;
@@ -320,6 +321,7 @@ await context.route("**/*", async (route) => {
       return route.fulfill({ status: 204 });
     }
     if (/^\/articles\/[^/]+$/.test(path)) {
+      if (path === "/articles/record-2" && sourceDelay) await sourceDelay;
       const record = records.find((record) => record.id === path.split("/")[2]);
       if (!record) return send({ error: "Not found" }, 404);
       if (method === "PUT") Object.assign(record, request.postDataJSON());
@@ -462,7 +464,10 @@ await context.route("**/*", async (route) => {
             count: [2, 0, 5, 3, 1, 0, 4][i],
           })),
         },
-        heatmap: [],
+        heatmap: Array.from({ length: 365 }, (_, index) => ({
+          date: new Date(Date.UTC(2025, 8, 23 + index)).toISOString().slice(0, 10),
+          count: index % 6,
+        })),
       });
     if (path === "/review/stats")
       return send({
@@ -747,14 +752,31 @@ page.on("request", (request) => {
 async function healthy(selector) {
   await page.locator(selector).first().waitFor({ timeout: 15000 });
   assert.equal(await page.locator(".ix-route-error").count(), 0);
+  const brokenTabs = await page.locator('[role="tab"][aria-selected="true"]:visible').evaluateAll(tabs =>
+    tabs.filter(tab => !document.getElementById(tab.getAttribute("aria-controls"))).map(tab => tab.innerText)
+  );
+  assert.deepEqual(brokenTabs, [], "visible active tabs point to their content");
   assert.equal(
     await page.getByText("Something went wrong!", { exact: true }).count(),
     0,
   );
 }
+async function checkMobileTargets() {
+  const targets = [
+    ".journal-date > button", ".journal-meta", ".jr-entry .shell-icon",
+    ".kl-viewbar .workbench-button", ".kl-search input", ".find-form input",
+    ".stats-month-controls .workbench-button-icon", ".stats-switch button",
+    ":is(.jr-toolbar,.kl-status-tabs,.rc-toolbar,.find-tabs,.stats-toolbar) [role=tab]",
+  ];
+  const small = await page.locator(targets.join(",")).evaluateAll(controls => controls.filter(element => {
+    const rect = element.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && (rect.width < 40 || rect.height < 44);
+  }).map(element => element.ariaLabel || element.innerText));
+  assert.deepEqual(small, [], "mobile filters, search fields and toolbar actions keep a usable hit area");
+}
 async function imageReadingRegression() {
-    await go("/history"); await healthy(".history-card");
-    await page.locator(".history-card-main").first().click();
+    await go("/history"); await healthy(".jr-entry");
+    await page.locator(".jr-open").first().click();
     const image=page.getByRole("button",{name:"查看图片：阅读示意图一",exact:true});
     await image.scrollIntoViewIfNeeded();
     const before=await page.locator(".article-detail-body:visible").evaluate(e=>e.scrollTop);
@@ -870,7 +892,42 @@ async function todayMarkdownRegression() {
     records.pop();
   }
 }
+async function appearanceRegression() {
+  const previous = page.viewportSize();
+  await check("appearance choices work by keyboard and settings search waits for its exact destination", async () => {
+    await page.setViewportSize({width: 390, height: 844});
+    const start = scriptRequests.length, first = requests.length;
+    await go("/settings?tab=appearance");
+    const colors = page.locator(".st-color-grid");
+    await colors.waitFor();
+    assert(!scriptRequests.slice(start).some(path => /\/(AIPanel|AIRoutingPanel|DataSafetyPanel|ExportPanel)-/.test(path)));
+    assert(!requests.slice(first).some(r => ["/ai/config", "/backups"].includes(r.path)));
+    const blue = colors.getByRole("button", {name:"晴蓝", exact:true});
+    assert((await blue.innerText()).includes("晴蓝"));
+    await blue.click();
+    await blue.press("ArrowRight");
+    const active = colors.locator('[aria-pressed="true"]');
+    assert.equal(await active.getAttribute("aria-label"), "翡翠绿");
+    assert(await active.evaluate(el => document.activeElement === el));
+    await page.reload();
+    await active.waitFor();
+    assert.equal(await active.getAttribute("aria-label"), "翡翠绿");
+    await active.press("Home");
+    assert.equal(await active.getAttribute("aria-label"), "靛蓝");
+    const search = page.getByRole("searchbox", {name:"搜索设置"});
+    await search.fill("测试 AI 连接");
+    await search.press("Enter");
+    await page.waitForFunction(() => document.activeElement?.id === "ai-test-content");
+    await search.fill("导入数据");
+    await search.press("Enter");
+    await page.waitForFunction(() => document.activeElement?.id === "settings-import");
+    assert.equal(new URL(page.url()).searchParams.get("tab"),"export");
+  });
+  await page.setViewportSize(previous);
+}
+
 async function settingsRegression() {
+  await appearanceRegression();
   const previousViewport = page.viewportSize();
   const selectors = {
     connect: "#server-url",
@@ -894,7 +951,7 @@ async function settingsRegression() {
         }
         const geometry = await page.locator(".st-page").evaluate(root => {
           const main = document.getElementById("main-content").getBoundingClientRect();
-          const category = root.querySelector(".st-navigation").getBoundingClientRect();
+          const category = root.querySelector(".st-nav-tabs").getBoundingClientRect();
           const heading = root.querySelector("#settings-current-heading").getBoundingClientRect();
           const active = root.querySelector(".st-tab-panel:not([hidden])");
           const outside = [...active.querySelectorAll("button,input,.settings-card")].filter(element => {
@@ -919,7 +976,7 @@ async function settingsRegression() {
       }
     }
     await go("/settings?tab=appearance");
-    await page.getByRole("button", { name: "深色", exact: true }).click();
+    await page.locator(".st-mode-grid").getByRole("button", { name: "深色", exact: true }).click();
     const simple = page.getByLabel("简洁显示", { exact: false });
     await simple.check();
     assert(await simple.isChecked());
@@ -934,7 +991,7 @@ async function settingsRegression() {
     const address = page.getByRole("textbox", { name: "服务器地址", exact: true });
     const originalAddress = await address.inputValue();
     await address.fill("http://127.0.0.1:8080/api");
-    const search = page.getByRole("searchbox", { name: "搜索设置分类" });
+    const search = page.getByRole("searchbox", { name: "搜索设置" });
     await search.fill("模型");
     await search.press("Enter");
     await page.locator("#settings-panel-ai").waitFor({ state: "visible" });
@@ -977,28 +1034,58 @@ async function settingsRegression() {
 
     await page.setViewportSize({ width: 320, height: 568 });
     await go("/settings?tab=appearance");
-    const mobileCategory = page.getByRole("combobox", { name: "设置分类", exact: true });
-    await mobileCategory.press("Enter");
-    const list = page.getByRole("listbox");
-    await list.waitFor();
-    const box = await list.boundingBox();
+    const mobileCategory = page.getByRole("tablist", { name: "设置分类", exact: true });
+    const box = await mobileCategory.boundingBox();
     assert(box.x >= 0 && box.x + box.width <= 321 && box.y >= 0 && box.y + box.height <= 569);
-    await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "option");
-    await page.keyboard.press("Home");
-    await page.waitForFunction(() => document.activeElement?.textContent?.includes("连接服务"));
-    await page.keyboard.press("Enter");
+    await mobileCategory.getByRole("tab", { selected: true }).press("Home");
     await page.locator("#settings-panel-connect").waitFor({ state: "visible" });
-    await page.waitForFunction(element => document.activeElement === element, await mobileCategory.elementHandle());
+    await page.waitForFunction(() => document.activeElement?.id === "settings-tab-connect");
   });
   await page.setViewportSize(previousViewport);
 }
 async function statisticsRegression() {
+  await check("yearly review activity can be inspected by touch or keyboard without leaving the page", async () => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await go("/stats?tab=memory");
+    const year = page.getByRole("slider", { name: "每日复习次数" });
+    await year.focus();
+    assert.match(await year.getAttribute("aria-valuetext"), /2026年9月22日/);
+    await year.press("ArrowLeft");
+    await page.waitForFunction(() => document.querySelector(".stats-heatmap-scroll").getAttribute("aria-valuenow") === "358");
+    await year.press("Home");
+    await page.waitForFunction(() => document.querySelector(".stats-heatmap-scroll").scrollLeft <= 1);
+    assert.match(await year.getAttribute("aria-valuetext"), /2025年9月23日/);
+    await page.getByRole("button", { name: "后一天的复习次数" }).click();
+    assert.match(await year.getAttribute("aria-valuetext"), /2025年9月24日/);
+    await year.press("End");
+    assert.match(await year.getAttribute("aria-valuetext"), /2026年9月22日/);
+  });
+  await check("each statistics tab requests only its own data and charts", async () => {
+    const before = writes.length;
+    for (const [tab, target, paths] of [
+      ["records", ".stats-numbers", ["/stats/month", "/stats/overview"]],
+      ["knowledge", ".stats-quality", ["/knowledge-cards/summary", "/knowledge-reuse"]],
+      ["memory", ".stats-due", ["/review/stats/snapshot"]],
+      ["generate", ".stats-review-panel", ["/stats/week", "/reviews", "/reviews"]],
+    ]) {
+      const start = requests.length, chunks = scriptRequests.length;
+      await go("/stats?date=2026-09&tab=" + tab);
+      await healthy(target);
+      const read = requests.slice(start).map(r => r.path).filter(path =>
+        path.startsWith("/stats/") || path.startsWith("/review/stats") ||
+        ["/reviews", "/knowledge-cards/summary", "/knowledge-reuse"].includes(path));
+      assert.deepEqual(read.sort(), paths.sort(), tab);
+      if (tab === "knowledge" || tab === "generate") {
+        assert(!scriptRequests.slice(chunks).some(p => /InteractiveCharts-|CartesianChart-/.test(p)), tab);
+      }
+    }
+    assert.equal(writes.length, before);
+  });
   await check("word chart exposes a dated tooltip and highlights the same calendar day", async () => {
     await page.setViewportSize({ width: 1440, height: 960 });
     await go("/stats?date=2026-09");
-    const chart = page.locator(".stats-daily .recharts-wrapper");
-    const bar = chart.locator(".recharts-bar-rectangle path").first();
-    await bar.hover();
+    const chart = page.locator(".stats-trend .recharts-wrapper");
+    await chart.locator(".recharts-surface").hover();
     const tooltip = chart.getByRole("status");
     await tooltip.waitFor();
     const date = await tooltip.locator("time").getAttribute("datetime");
@@ -1012,6 +1099,12 @@ async function statisticsRegression() {
     await page.keyboard.press("ArrowRight");
     await tooltip.waitFor();
     assert(await tooltip.locator("time").getAttribute("datetime"));
+    const keyboardDate = await tooltip.locator("time").getAttribute("datetime");
+    await page.locator(`[data-date="${keyboardDate}"][data-highlighted]`).waitFor();
+    await page.keyboard.press("Enter");
+    await page.locator(`.stats-peak time[datetime="${keyboardDate}"]`).waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator(".stats-peak").getByText("单日最高").waitFor();
   });
 
   for (const width of [1440, 1280, 1024, 768, 390, 320]) {
@@ -1020,24 +1113,19 @@ async function statisticsRegression() {
       await go("/stats?date=2026-09");
       await healthy("[data-calendar-cell=day]");
       for (const view of [
-        { label: "记录概览", selector: ".stats-coverage", name: "records" },
+        { label: "记录概览", selector: ".stats-ring-panel", name: "records" },
         { label: "记忆复习", selector: ".stats-due", name: "memory" },
         { label: "知识整理", selector: ".stats-library", name: "knowledge" },
         { label: "生成复盘", selector: ".stats-review-panel", name: "generate" },
       ]) {
         if (view.name !== "records") {
-          if (width < 768) {
-            await page.getByRole("combobox", { name: "统计分类" }).click();
-            await page.getByRole("option", { name: view.label, exact: true }).click();
-          } else {
-            await page.getByRole("tab", { name: view.label, exact: true }).click();
-          }
+          await page.getByRole("tab", { name: view.label, exact: true }).click();
         }
         await page.locator(view.selector).first().waitFor();
         assert(await page.locator(".ft-stats").evaluate(stats => {
           const box = stats.getBoundingClientRect();
           return document.documentElement.scrollWidth <= innerWidth &&
-            [...stats.querySelectorAll(".stats-panel, .stats-toolbar [role=combobox], .stats-day-main, .stats-actions button")]
+            [...stats.querySelectorAll(".stats-panel, .stats-toolbar [role=tab], .stats-day-main, .stats-actions button")]
               .filter(node => node.getClientRects().length > 0).every(node => {
                 const rect = node.getBoundingClientRect();
                 return rect.left >= box.left && rect.right <= box.right + 1;
@@ -1084,7 +1172,7 @@ async function statisticsRegression() {
     await go("/stats?date=2026-09");
     await page.evaluate(() => localStorage.setItem("themeMode", "dark"));
     await page.reload();
-    await healthy(".stats-coverage");
+    await healthy(".stats-ring-panel");
     await page.waitForFunction(() => document.documentElement.classList.contains("dark"));
     assert.equal(await page.locator(".stats-view").evaluate(node => getComputedStyle(node).animationName), "none");
     await shot("stats-records-dark-1440");
@@ -1147,8 +1235,434 @@ async function statisticsRegression() {
   });
 }
 
+async function reviewSourceRegression() {
+  await check("the review plan shares its queue summary with navigation", async () => {
+    const start = requests.length;
+    await go("/settings?tab=review");
+    await page.getByText("今日复习队列", {exact:true}).waitFor();
+    const reads = () => requests.slice(start).filter(r => r.path === "/review/due");
+    assert.equal(reads().length, 1);
+    await page.getByRole("button", {name:"刷新队列"}).click();
+    await page.getByRole("button", {name:"刷新队列"}).waitFor();
+    assert.equal(reads().length, 2);
+  });
+  await check("opening evidence keeps the question, focus and grade, and distinguishes incoming relationships", async () => {
+    const originalQueue = structuredClone(queue);
+    const question = queue[0];
+    const card = cards.find(c => c.id === question.knowledge_card_id);
+    const originalCard = structuredClone(card);
+    const before = writes.length;
+    const previousViewport = page.viewportSize();
+    const incoming = cards.find(c => c.id !== card.id);
+    const first = requests.length;
+    try {
+      Object.assign(card, { related_ids: [incoming.id], declared_related_ids: [] });
+      Object.assign(question, { source_article_id: records[0].id, source_date: records[0].date, related_ids: [incoming.id] });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await go("/review");
+      await page.getByRole("button", { name: "开始复习", exact: true }).click();
+      await page.getByRole("button", { name: /^显示答案/ }).click();
+      const answer = page.locator(".rs-answer .markdown-content");
+      await answer.waitFor();
+      assert.equal(requests.slice(first).filter(r => r.path === "/knowledge-cards/labels").length, 0);
+      await page.locator(".rs-evidence summary").click();
+      const source = page.getByRole("button", { name: "查看来源", exact: true });
+      await source.click();
+      await page.locator(".article-detail-body .markdown-content").waitFor();
+      await page.keyboard.press("3");
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(button => button === document.activeElement, await source.elementHandle());
+      assert(await answer.isVisible());
+      assert.equal(writes.length, before);
+      assert.equal(new URL(page.url()).pathname, "/review");
+      await page.getByRole("button", { name: "编辑知识条目" }).click();
+      const edit = page.getByRole("dialog", { name: "编辑知识条目" });
+      await edit.getByText("由对方添加，在对方条目中移除").waitFor();
+      assert(!requests.slice(first).some(r => r.path === "/knowledge-cards/labels" && r.q.includes("all=true")));
+      await shot("review-inline-edit");
+      await edit.getByRole("button", { name: "取消", exact: true }).click();
+      await edit.waitFor({ state: "hidden" });
+      await page.waitForFunction(() => document.activeElement?.textContent?.includes("编辑知识条目"));
+      assert(await answer.isVisible());
+      assert.equal(writes.length, before);
+    } finally {
+      queue = originalQueue;
+      cards[cards.indexOf(card)] = originalCard;
+      await page.setViewportSize(previousViewport);
+    }
+  });
+}
+
+async function knowledgeToolsRegression() {
+  await check("large space lists stay searchable without refreshing the entire library", async () => {
+    const route = "**/api/spaces?include_archived=true";
+    const spaces = Array.from({ length: 30 }, (_, i) => ({
+      name: "项目 " + String(i + 1).padStart(2, "0") + " · 工作记录和实验结论",
+      kind: "project", status: i % 2 ? "archived" : "active", count: 31,
+      description: i === 29 ? "Project Alpha" : "学习笔记",
+    }));
+    await page.route(route, r => r.request().method() === "GET" ? r.fulfill({json:spaces}) : r.fallback());
+    try {
+      await page.setViewportSize({width: 1440,height: 840});
+      await go("/knowledge");
+      const opener = page.getByRole("button",{name:"管理空间",exact:true});
+      await opener.waitFor();
+      const from = requests.length;
+      await opener.click();
+      const dialog = page.getByRole("dialog",{name:"空间管理"});
+      const list = dialog.getByRole("region",{name:"空间列表"});
+      const search = list.getByLabel("搜索空间");
+      await search.waitFor();
+      assert.equal((await dialog.locator("form").boundingBox()).height, (await list.boundingBox()).height);
+      assert.equal(requests.slice(from).filter(request=>/^\/(?:spaces|knowledge-cards\/(?:tags|summary))/.test(request.path)).length, 0);
+      await search.fill("ALPHA");
+      assert.equal(await list.getByRole("button",{name:/编辑空间/}).count(),1);
+      await page.setViewportSize({width:320,height:568});
+      const action = list.getByRole("button",{name:/恢复空间/});
+      await action.scrollIntoViewIfNeeded();
+      const name = await list.getByText(spaces[29].name).boundingBox();
+      assert(name && name.width >= 132, "space name must remain readable next to archived actions");
+      assert(await dialog.evaluate(el=>el.scrollWidth <= el.clientWidth));
+      assert((await dialog.getByRole("button",{name:"关闭空间管理"}).boundingBox()).y >= 0);
+      await shot("phone-space-manager");
+      await list.getByRole("button",{name:/编辑空间/}).click();
+      const field = dialog.getByLabel("名称",{exact:true});
+      assert.equal(await field.inputValue(),spaces[29].name);
+      assert(await field.evaluate(el=>document.activeElement===el));
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({state:"hidden"});
+    } finally {
+      await page.unroute(route);
+    }
+  });
+
+  const previous = page.viewportSize(), before = writes.length;
+  await check("direct knowledge import stays local, guards invalid previews and handles the latest file", async () => {
+    await page.setViewportSize({width:1440,height:900});
+    await go("/knowledge");
+    const start = requests.length, scripts = scriptRequests.length;
+    await page.locator(".kl-import").click();
+    const direct = page.getByRole("button", {name:/选择直接导入/});
+    await direct.waitFor();
+    assert(!scriptRequests.slice(scripts).some(s => /ImportEditor|codemirror/i.test(s)), "choosing an import method must not initialize the editor");
+    await direct.click();
+    const picker = page.getByLabel("选择手动导入文件",{exact:true});
+    const preview = page.getByRole("button",{name:"预览并核对",exact:true});
+    const file = (name, value) => ({name, mimeType:"application/json",buffer:Buffer.from(JSON.stringify(value))});
+    const good = {card_type:"concept",title:"异步读取验证",content:"保留最新一次选择。"};
+    await picker.setInputFiles(file("valid.json", {cards:[good]}));
+    await page.locator(".ki-manual-preview").getByText(good.title,{exact:false}).waitFor();
+    assert(!requests.slice(start).some(r => r.path.startsWith("/ai/")), "manual import never fetches AI configuration");
+    await page.evaluate(() => {
+      const read = File.prototype.text;
+      File.prototype.text = function () {
+        if (this.name !== "slow.json") return read.call(this);
+        return new Promise(resolve => window.finishRead = () => resolve(read.call(this)));
+      };
+    });
+    await picker.setInputFiles(file("slow.json",{cards:[good]}));
+    await page.waitForFunction(() => !!window.finishRead);
+    assert(await preview.isDisabled());
+    await picker.setInputFiles(file("invalid.json", {cards:[]}));
+    await page.evaluate(() => window.finishRead());
+    await page.locator(".ki-manual-preview").getByText(/没有找到可导入/).waitFor();
+    assert(await preview.isDisabled());
+    await picker.setInputFiles(file("full.json", {cards:Array.from({length:100}, (_,i) => ({
+      ...good, title:"知识条目 " + (i + 1), content:"文档".repeat(4000) + i,
+    }))}));
+    await page.getByText(/可导入 100 个/).first().waitFor();
+    await preview.click();
+    await page.getByRole("button",{name:"导入 100 个有效草稿",exact:true}).waitFor();
+    assert((await page.locator(".ki-manual-preview").innerText()).length < 50000);
+    await page.getByRole("button", { name: "关闭导入知识条目" }).click();
+    await page.getByRole("button", { name: "放弃并关闭", exact: true }).click();
+    await page.waitForFunction(() => document.activeElement?.classList.contains("kl-import"));
+  });
+  await check("trash filtering, selection and preview remain accessible on a small phone", async () => {
+    await page.setViewportSize({width:320,height:568});
+    const url = "**/api/knowledge-cards/trash";
+    await page.route(url, route => route.fulfill({json:[...cards, {...cards[0],id:"last",title:"最后一页"}]}));
+    try {
+      await go("/knowledge/trash");
+      await page.getByRole("button", {name: "下一页", exact:true}).click();
+      await page.locator(".kt-title").filter({hasText:"最后一页"}).click();
+      await page.locator(".kt-preview .markdown-content").waitFor();
+      const input = page.getByLabel("搜索回收站", {exact:true});
+      await input.fill("RAII");
+      await page.locator(".kt-title").nth(1).waitFor();
+      await page.getByRole("checkbox", {name:/^选择/}).first().check();
+      assert(await page.getByRole("checkbox",{name:"全选当前页"}).evaluate(n=>n.indeterminate));
+      await page.getByRole("button",{name:"清空搜索",exact:true}).click();
+      await page.waitForFunction(node => document.activeElement === node, await input.elementHandle());
+      assert.equal(await page.locator(".kt [data-checked=true]").count(),0);
+      assert(await page.locator(".kt").evaluate(n=>n.scrollWidth <= n.clientWidth + 1));
+    } finally {
+      await page.unroute(url);
+    }
+  });
+  await page.setViewportSize(previous);
+  assert.equal(before, writes.length);
+}
+
+async function periodLibraryRegression() {
+  const previous = page.viewportSize(), original = reviews, before = writes.length;
+  const long = "## 本周进展\n\n" + "重复定位与分析，验证边界。\n\n".repeat(80) +
+    "## 经验\n\n明确选择。\n\n## 下一步\n\n补充测试。";
+  reviews = [ ...reviews.map((review, i) => ({
+    ...review, content: long + review.content, source_article_ids: i ? [] : ["record-1", "record-2"],
+  })) ];
+  try {
+    await check("long versions switch in place on mobile and scroll independently on desktop", async () => {
+      await page.setViewportSize({ width: 390, height: 650 });
+      await go("/reviews");
+      const compare = page.getByRole("button", {name: "版本对比", exact: true});
+      await compare.click();
+      const viewer = page.getByRole("dialog", {name: "版本对比", exact: true});
+      const panes = viewer.locator(".rc-compare-pane:visible");
+      await panes.first().locator(".markdown-content").waitFor();
+      assert.equal(await panes.count(), 1);
+      await panes.first().evaluate(node => node.scrollTop = 210);
+      await viewer.getByRole("tab", {name: /对比版本/}).click();
+      assert.equal(await panes.count(), 1);
+      assert((await panes.first().innerText()).includes(original[1].title));
+      assert.equal(await panes.first().evaluate(node => node.scrollTop), 0);
+      await viewer.getByRole("tab", {name: /主版本/}).click();
+      assert.equal(await panes.first().evaluate(node => node.scrollTop), 210);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await panes.nth(1).locator(".markdown-content").waitFor();
+      await panes.nth(0).evaluate(node => node.scrollTop = 390);
+      assert.equal(await panes.nth(0).evaluate(node => node.scrollTop), 390);
+      assert.equal(await panes.nth(1).evaluate(node => node.scrollTop), 0);
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(trigger => document.activeElement === trigger, await compare.elementHandle());
+    });
+    await check("the first source stays usable while a slower source is pending and cached sources are reused", async () => {
+      const sources = page.locator(".rc-actions button").filter({hasText: "来源 2 篇记录"});
+      const start = requests.length;
+      let release;
+      sourceDelay = new Promise(resolve => { release = resolve; });
+      try {
+        await sources.click();
+        await page.getByRole("button", {name:"打开今日记录",exact:true}).first().waitFor({timeout: 3000});
+      } finally {
+        release();
+        sourceDelay = null;
+      }
+      const entries = page.getByRole("button",{name:"打开今日记录",exact:true});
+      await entries.nth(1).waitFor();
+      await page.keyboard.press("Escape");
+      await entries.first().waitFor({state:"hidden"});
+      await sources.click();
+      await entries.nth(1).waitFor();
+      assert.equal(requests.slice(start).filter(r => r.path.startsWith("/articles/record-")).length, 2);
+      await page.keyboard.press("Escape");
+      await page.locator(".rc-copy h3 button").first().click();
+      await page.locator(".rp-viewer .md-outline-trigger").waitFor();
+      await page.getByRole("button",{name:"关闭复盘详情",exact:true}).click();
+    });
+  } finally {
+    reviews = original;
+    await page.setViewportSize(previous);
+  }
+  assert.equal(writes.length, before);
+}
+
+async function searchRegression() {
+  const previous = page.viewportSize();
+  const original = cards, before = writes.length;
+  try {
+    await check("empty search honors the current scope and defers the next page until intent", async () => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      const first = requests.length;
+      await go("/search?scope=cards");
+      await page.getByRole("heading", {name: "最近知识", exact: true}).waitFor();
+      await page.locator(".find-latest").first().waitFor();
+      assert(!requests.slice(first).some(request => request.path === "/articles"));
+      await page.getByRole("tab", {name: "复盘", exact: true}).click();
+      await page.getByRole("heading", {name: "最近复盘", exact: true}).waitFor();
+      await page.locator(".find-latest").first().click();
+      await page.locator(".rp-viewer .markdown-content").waitFor();
+      await page.getByRole("button", {name: "关闭复盘详情", exact: true}).click();
+      await page.waitForFunction(() => document.activeElement?.classList.contains("find-latest"));
+
+      cards = cards.map(card => ({ ...card, title: "搜索验证 " + card.title }));
+      const start = requests.length;
+      await go("/search?scope=cards&q=" + encodeURIComponent("搜索验证"));
+      await page.locator(".find-main").nth(23).waitFor();
+      assert.equal(requests.slice(start).filter(r => r.path === "/knowledge-cards/query").length, 1);
+      assert.equal(await page.locator(".find-row mark").count(), 24);
+      await page.getByRole("button",{name:"下一页",exact:true}).click();
+      await page.waitForFunction(() => document.querySelectorAll(".find-main").length === 6);
+      assert.equal(new URL(page.url()).searchParams.get("page"), "2");
+      assert.equal(requests.slice(start).filter(r => r.path === "/knowledge-cards/query").length, 2);
+      assert.equal(await page.locator(".find-list").evaluate(node => node.scrollTop), 0);
+      cards = original;
+    });
+    await check("composition does not search half a word and opening a preview reuses the record", async () => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await go("/search?scope=articles");
+      const input = page.getByRole("searchbox");
+      const start = requests.length;
+      await input.dispatchEvent("compositionstart");
+      await input.fill("suo");
+      await page.waitForTimeout(380);
+      assert(!requests.slice(start).some(r => r.path === "/articles/search"));
+      await input.fill("所有权");
+      await input.dispatchEvent("compositionend", { data: "所有权" });
+      await page.locator(".find-preview .markdown-content").waitFor();
+      const actual = requests.slice(start).filter(r => r.path === "/articles/search");
+      assert.equal(actual.length, 1);
+      assert.equal(new URLSearchParams(actual[0].q).get("q"), "所有权");
+      await input.press("ArrowDown");
+      await page.locator(".find-row[aria-current=true]").waitFor();
+      await page.locator(".find-preview .markdown-content").waitFor();
+      const pos = requests.length;
+      await input.press("Enter");
+      const detail = page.locator(".article-detail-surface");
+      await detail.locator(".markdown-content").waitFor();
+      assert(!requests.slice(pos).some(r => r.path.startsWith("/articles/")));
+      await page.keyboard.press("Escape");
+      await detail.waitFor({state:"hidden"});
+      await page.waitForFunction(() => document.activeElement?.type === "search");
+      await input.press("Escape");
+      await page.locator(".find-latest").first().waitFor();
+      assert(!new URL(page.url()).searchParams.has("q"));
+    });
+    await check("large search previews keep all hits navigable without painting the entire document", async () => {
+      const original = records;
+      try {
+        const content = ("资源 RAII，".repeat(80) + "\n\n").repeat(150);
+        records = [{ ...records[0], title: "长文匹配", preview: "资源 RAII", content }];
+        await go("/search?scope=articles&q=RAII");
+        const matches = page.locator(".find-matches");
+        await matches.waitFor();
+        assert.match(await matches.innerText(), /1 \/ 12000/);
+        await page.waitForFunction(() => CSS.highlights.get("preview-hit")?.size > 0);
+        const visible = await page.evaluate(() => CSS.highlights.get("preview-hit").size);
+        assert(visible > 0 && visible < 12000, "offscreen paragraphs do not need live ranges");
+        await matches.getByRole("button", { name:"上一处匹配" }).click();
+        await page.waitForFunction(() => document.querySelector(".find-reading").scrollTop > 1000);
+        assert.match(await matches.innerText(), /12000 \/ 12000/);
+        await matches.getByRole("button", { name:"下一处匹配" }).click();
+        await page.waitForFunction(() => document.querySelector(".find-reading").scrollTop < 150);
+        assert.match(await matches.innerText(), /1 \/ 12000/);
+      } finally {
+        records = original;
+      }
+    });
+  } finally {
+    cards = original;
+    await page.setViewportSize(previous);
+  }
+  assert.equal(before, writes.length);
+}
+
+async function journalNavigationRegression() {
+  await check("returning from an edit restores a later history page, scroll position and keyboard focus", async () => {
+    const before = writes.length;
+    const previous = page.viewportSize();
+    await page.setViewportSize({width: 390, height: 844});
+    await go("/history");
+    await page.locator(".history-load-more").click();
+    const target = records[23];
+    const trigger = page.getByRole("button", { name: "更多操作：" + target.date, exact: true });
+    await trigger.scrollIntoViewIfNeeded();
+    await trigger.click();
+    const top = await page.locator("#main-content").evaluate(node => node.scrollTop);
+    assert(top > 1000);
+    await page.getByRole("menuitem", { name: "编辑记录", exact: true }).click();
+    await page.locator(".cm-editor").waitFor();
+    const start = requests.length;
+    await page.locator(".journal-back:visible").click();
+    await page.locator(".jr-open").nth(23).waitFor();
+    await page.waitForFunction(date => document.activeElement?.querySelector("time")?.dateTime === date, target.date);
+    assert(Math.abs(top - await page.locator("#main-content").evaluate(node => node.scrollTop)) <= 2);
+    assert(!requests.slice(start).some(item => item.path === "/articles"), "a fresh timeline should be reused");
+
+    await go("/archive?historyMonth=2026-08&tag=" + encodeURIComponent(target.tags[0]));
+    await page.locator(".jr-active").waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("historyMonth"), "2026-08");
+    assert.equal(new URL(page.url()).searchParams.get("tag"), target.tags[0]);
+    assert((await page.locator(".jr-open time").evaluateAll(nodes => nodes.map(n => n.dateTime))).includes(target.date));
+    assert.equal(before, writes.length);
+    await page.setViewportSize(previous);
+  });
+}
+
+async function recordReadingRegression() {
+  const previous = page.viewportSize(), original = records[0], before = writes.length;
+  records[0] = {
+    ...original,
+    title: "从并发请求到结果验证：异步任务取消时怎样保证用户始终看到当前日期的记录",
+    content: "使用 `AbortController` 取消上一次查询。\n\n## 交互场景\n\n" + "阅读时保留滚动位置。\n\n".repeat(40),
+  };
+  try {
+    for (const theme of ["light", "dark"]) {
+      await go("/history");
+      await page.evaluate(mode => localStorage.setItem("themeMode", mode), theme);
+      for (const width of [320,390,768,1024,1280,1440,1920]) {
+        await check("history reader fits " + width + "px in " + theme + " and returns to its trigger", async () => {
+          await page.setViewportSize({ width, height: width === 320 ? 568 : 844 });
+          await go("/history");
+          await page.evaluate(() => {
+            Object.defineProperty(navigator, "clipboard", {
+              value: { writeText: async text => { window.copiedRecord = text; } },
+            });
+          });
+          const entry = page.locator(".jr-open").first();
+          await entry.click();
+          const surface = page.locator(".article-detail-surface:visible");
+          await surface.locator("p code").first().waitFor();
+          const issues = await surface.evaluate((node, expected) => {
+            const errors = [];
+            const header = node.querySelector(".article-detail-header").getBoundingClientRect();
+            for (const element of node.querySelectorAll(".article-detail-title,.article-detail-actions button")) {
+              const box = element.getBoundingClientRect();
+              if (!box.width) continue;
+              if (box.left < header.left - 1 || box.right > header.right + 1 ||
+                  box.bottom > header.bottom + 1 || element.scrollWidth > element.clientWidth + 2)
+                errors.push(element.className);
+            }
+            if (document.documentElement.classList.contains("dark") !== (expected === "dark")) errors.push("wrong theme");
+            if (node.querySelector(".article-detail-body").clientHeight < 112) errors.push("insufficient reading space");
+            const code = node.querySelector("p code"), style = getComputedStyle(code);
+            if (style.backgroundColor === "rgba(0, 0, 0, 0)" || style.backgroundColor === style.color) errors.push("inline code");
+            return errors;
+          }, theme);
+          assert.deepEqual(issues, [], width + "px " + theme + ": " + issues.join(", "));
+          if (width < 768) await surface.getByRole("button",{name:"记录阅读操作",exact:true}).click();
+          await page.getByRole("button",{name:"复制记录内容",exact:true}).click();
+          await page.waitForFunction(text => window.copiedRecord === text, records[0].content);
+          await surface.getByRole("button",{name:"关闭详情",exact:true}).click();
+          await page.waitForFunction(node => document.activeElement === node, await entry.elementHandle());
+        });
+      }
+    }
+  } finally {
+    records[0] = original;
+    await page.evaluate(() => localStorage.removeItem("themeMode"));
+    await page.setViewportSize(previous);
+  }
+  assert.equal(before, writes.length);
+}
+
 try {
-  if (process.env.KNOWLEDGE_STATS_ONLY === "1") {
+  if (process.env.KNOWLEDGE_TOOLS_ONLY === "1") {
+    await knowledgeToolsRegression();
+  } else if (process.env.KNOWLEDGE_APPEARANCE_ONLY === "1") {
+    await appearanceRegression();
+  } else if (process.env.KNOWLEDGE_PERIOD_LIBRARY_ONLY === "1") {
+    await periodLibraryRegression();
+  } else if (process.env.KNOWLEDGE_SEARCH_ONLY === "1") {
+    await searchRegression();
+  } else if (process.env.KNOWLEDGE_RECORD_READING_ONLY === "1") {
+    await recordReadingRegression();
+    await journalNavigationRegression();
+  } else if (process.env.KNOWLEDGE_JOURNAL_ONLY === "1") {
+    await journalNavigationRegression();
+  } else if (process.env.KNOWLEDGE_REVIEW_SOURCE_ONLY === "1") {
+    await reviewSourceRegression();
+  } else if (process.env.KNOWLEDGE_STATS_ONLY === "1") {
     await statisticsRegression();
   } else if (process.env.KNOWLEDGE_SETTINGS_ONLY === "1") {
     await settingsRegression();
@@ -1157,15 +1671,16 @@ try {
   } else if(process.env.KNOWLEDGE_UI_GUIDELINES_ONLY === "1") {
     for(const width of [320,390,768,1024,1280,1440]) {
       await page.setViewportSize({width,height:width===320?568:1000});
-      for(const [name,path,selector] of [["history","/history",".history-card-main"],["knowledge","/knowledge",".kl-card"],["reviews","/reviews",".rp-period"],["stats","/stats?date=2026-09",".stats-coverage"]]) {
+      for(const [name,path,selector] of [["history","/history",".jr-open"],["knowledge","/knowledge",".kl-card"],["reviews","/reviews",".rc-period"],["stats","/stats?date=2026-09",".stats-numbers"]]) {
         await go(path);await healthy(selector);
         await check(`${name} readable content and shared controls fit ${width}px`,async()=>{
           const main=await page.locator("#main-content").boundingBox(),content=await page.locator(selector).first().boundingBox();
           assert(content.y<main.y+main.height-24,"first content appears within the reading viewport");
+          if (width < 768) await checkMobileTargets();
           assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
           assert.equal(await page.locator("#main-content").evaluate(e=>getComputedStyle(e).paddingBottom),"0px");
           const clipped=await page.locator("#main-content .ui-select-trigger").evaluateAll(es=>es.filter(e=>e.getClientRects().length).some(e=>{const r=e.getBoundingClientRect(),m=document.getElementById("main-content").getBoundingClientRect();return r.right>m.right+1||r.left<m.left-1;}));assert(!clipped);
-          if(name==="stats")assert(await page.locator(".stats-coverage").evaluate(panel=>{const p=panel.getBoundingClientRect();return [...panel.querySelectorAll(".stats-meter,.stats-coverage-legend")].every(e=>{const r=e.getBoundingClientRect();return r.left>=p.left&&r.right<=p.right+1;});}),"overview graphics and labels fit their panel without masked clipping");
+          if(name==="stats")assert(await page.locator(".stats-ring-panel").evaluate(panel=>{const p=panel.getBoundingClientRect();return [...panel.querySelectorAll(".stats-ring,.stats-ring-body ul")].every(e=>{const r=e.getBoundingClientRect();return r.left>=p.left&&r.right<=p.right+1;});}),"overview graphics and labels fit their panel without masked clipping");
         });
         if(width===320||width===1440)await shot(`guidelines-${name}-${width}`);
       }
@@ -1173,18 +1688,24 @@ try {
     await page.setViewportSize({width:320,height:568});
     await check("mobile browsing has one scroll and returns from the reader without jumping",async()=>{
       await go("/history");const main=page.locator("#main-content");
-      assert.equal(await page.locator(".history-list-scroll").evaluate(e=>getComputedStyle(e).overflowY),"visible");
-      const row=page.locator(".history-card-main").nth(3);await row.scrollIntoViewIfNeeded();const before=await main.evaluate(e=>e.scrollTop);assert(before>100);
+      assert.equal(await page.locator(".jr-list").evaluate(e=>getComputedStyle(e).overflowY),"visible");
+      const row=page.locator(".jr-open").nth(3);await row.scrollIntoViewIfNeeded();const before=await main.evaluate(e=>e.scrollTop);assert(before>100);
       await row.click();await page.locator(".article-detail-body:visible").waitFor();await page.getByRole("button",{name:"关闭详情",exact:true}).click();await page.locator(".article-detail-body:visible").waitFor({state:"hidden"});
       await page.waitForFunction(element=>document.activeElement===element,await row.elementHandle());assert(Math.abs(await main.evaluate(e=>e.scrollTop)-before)<=1);
     });
     await check("library selects support keyboard, collision limits and focus return inside the view sheet",async()=>{
-      await go("/knowledge");const status=page.getByRole("combobox",{name:"知识状态",exact:true});await status.click();
-      await page.waitForFunction(()=>document.activeElement?.getAttribute("role")==="option");
-      await page.keyboard.press("End");await page.waitForFunction(()=>document.activeElement?.textContent?.includes("已过时"));assert((await page.evaluate(()=>document.activeElement?.textContent)).includes("已过时"));await page.keyboard.press("Escape");await page.getByRole("listbox").waitFor({state:"hidden"});await page.waitForFunction(element=>document.activeElement===element,await status.elementHandle());
+      await go("/knowledge");
+      const status = page.getByRole("tablist", { name: "知识状态", exact: true });
+      await status.getByRole("tab", { selected: true }).press("End");
+      await page.waitForFunction(() => document.activeElement?.textContent?.includes("已过时"));
+      await page.keyboard.press("Home");
+      await page.waitForFunction(() => document.activeElement?.textContent?.includes("全部"));
       await page.getByRole("button",{name:"知识排序与显示",exact:true}).click();const sort=page.getByRole("combobox",{name:"知识条目排序",exact:true});await sort.click();
+      await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "option");
+      await page.keyboard.press("End");
+      await page.waitForFunction(() => document.activeElement === [...document.querySelectorAll('[role=option]')].at(-1));
       const box=await page.getByRole("listbox").boundingBox();assert(box.x>=0&&box.y>=0&&box.x+box.width<=321&&box.y+box.height<=569);
-      await shot("guidelines-sort-popup-320");await page.keyboard.press("Escape");await page.getByRole("listbox").waitFor({state:"hidden"});await page.getByRole("button",{name:"关闭操作面板",exact:true}).click();
+      await shot("guidelines-sort-popup-320");await page.keyboard.press("Escape");await page.getByRole("listbox").waitFor({state:"hidden"});await page.waitForFunction(el => document.activeElement === el, await sort.elementHandle());await page.getByRole("button",{name:"关闭操作面板",exact:true}).click();
     });
     await check("the library empty state has a reachable primary action and no disabled pagination",async()=>{
       cards=[];await go("/knowledge");await page.locator(".kl-empty").waitFor();const action=await page.locator(".kl-empty button").first().boundingBox(),main=await page.locator("#main-content").boundingBox();
@@ -1317,6 +1838,7 @@ try {
     await page.getByRole("button", { name: "查看快捷键", exact: true }).click();
     await page.getByRole("dialog", { name: "快捷键", exact: true }).waitFor();
     await page.keyboard.press("Escape");
+    await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "查看快捷键");
     assert.equal(
       await page
         .getByRole("button", { name: "查看快捷键", exact: true })
@@ -1334,8 +1856,9 @@ try {
     await page.keyboard.press("Escape");
   });
   await check(
-    "appearance menu records an explicit dark selection",
+    "collapsed appearance menu records an explicit dark selection",
     async () => {
+      await page.getByRole("button", { name: "收起侧边栏", exact: true }).click();
       await page
         .getByRole("button", { name: "选择显示模式", exact: true })
         .click();
@@ -1354,14 +1877,10 @@ try {
     },
   );
   await check(
-    "appearance menu offers following the operating system",
+    "expanded appearance controls offer following the operating system",
     async () => {
-      await page
-        .getByRole("button", { name: "选择显示模式", exact: true })
-        .click();
-      await page
-        .getByRole("menuitemradio", { name: "跟随系统", exact: true })
-        .click();
+      await page.getByRole("button", { name: "展开侧边栏", exact: true }).click();
+      await page.getByRole("button", { name: "跟随系统", exact: true }).click();
       assert.equal(
         await page.evaluate(() => localStorage.getItem("themeMode")),
         "system",
@@ -1370,21 +1889,26 @@ try {
   );
   await check("record focus expands in the workspace like knowledge reading and restores the split", async () => {
     await page.setViewportSize({width:1440,height:960});
-    await go("/history"); await healthy(".history-card");
-    await page.locator(".history-card-main").first().click();
+    await go("/history"); await healthy(".jr-entry");
+    await page.locator(".jr-open").first().click();
     const panel=page.locator(".history-detail-pane");await panel.getByRole("button",{name:"专注阅读",exact:true}).waitFor();
-    await panel.evaluate(element=>{element.scrollTop=120;});const previous=await panel.evaluate(element=>element.scrollTop);
+    const body = panel.locator(".article-detail-body");
+    // The toolbar becomes interactive before the deferred Markdown module has painted the article.
+    await body.locator(".markdown-content").waitFor();
+    await body.evaluate(element => { element.scrollTop = 120; });
+    const previous = await body.evaluate(element => element.scrollTop);
+    assert(previous > 0, "the article body is scrolled before focusing");
     const before=await panel.boundingBox();
     await panel.getByRole("button",{name:"专注阅读",exact:true}).click();
-    await page.locator('.ft-history[data-focused="true"]').waitFor();
+    await page.locator('.journal-page[data-focused="true"]').waitFor();
     assert.equal(await page.getByRole("dialog").count(),0,"workspace focus does not open a modal");
-    assert(await page.locator(".history-list-pane").isHidden());
+    assert(await page.locator(".jr-list").isHidden());
     const expanded=await panel.boundingBox();assert(expanded.width>before.width+100,"reader uses the space released by the list");
-    assert(await page.locator(".wb-header").isVisible(),"workspace navigation remains visible like the knowledge page");
+    assert(await page.locator(".jr-top").isVisible(),"workspace navigation remains visible like the knowledge page");
     await shot("history-focus-workspace");await page.keyboard.press("Escape");
-    await page.locator('.ft-history[data-focused="false"]').waitFor();
+    await page.locator('.journal-page[data-focused="false"]').waitFor();
     await panel.getByRole("button",{name:"专注阅读",exact:true}).waitFor();
-    await page.waitForFunction(expected=>document.querySelector(".history-detail-pane").scrollTop===expected,previous);
+    await page.waitForFunction(expected=>document.querySelector(".history-detail-pane .article-detail-body").scrollTop===expected,previous);
     assert(await panel.getByRole("button",{name:"专注阅读",exact:true}).evaluate(element=>element===document.activeElement));
     await panel.getByRole("button",{name:"关闭详情",exact:true}).click();
   });
@@ -1406,8 +1930,7 @@ try {
   await check("weekly reuse copy stays inside a padded panel at desktop and mobile widths", async () => {
     for(const width of [320,390,768,1024,1440]) {
       await page.setViewportSize({width,height:1000});await go("/stats");
-      if(width<768){await page.getByRole("combobox",{name:"统计分类",exact:true}).click();await page.getByRole("option",{name:"知识整理",exact:true}).click();}
-      else await page.getByRole("tab",{name:"知识整理",exact:true}).click();
+      await page.getByRole("tab",{name:"知识整理",exact:true}).click();
       const panel=page.locator(".ko-weekly");await panel.waitFor();await page.getByText("尚无复用记录。使用知识解决问题后，可以在阅读区一键记录。",{exact:true}).waitFor();
       const geometry=await panel.evaluate(element=>{const box=element.getBoundingClientRect(),text=element.querySelector("p").getBoundingClientRect(),heading=element.querySelector("h2").getBoundingClientRect();return {left:text.left-box.left,right:box.right-text.right,bottom:box.bottom-text.bottom,alignment:Math.abs(text.left-heading.left)};});
       assert(geometry.left>=20&&geometry.right>=20&&geometry.bottom>=20&&geometry.alignment<2,JSON.stringify({width,geometry}));
@@ -1419,8 +1942,8 @@ try {
     "return-to-top targets the actual record scroll region",
     async () => {
       await go("/history");
-      await healthy(".history-card");
-      await page.locator(".history-list-scroll").evaluate((el) => {
+      await healthy(".jr-entry");
+      await page.locator(".jr-list").evaluate((el) => {
         el.scrollTop = 850;
       });
       await page
@@ -1428,7 +1951,7 @@ try {
         .waitFor();
       await page.getByRole("button", { name: "返回顶部", exact: true }).click();
       await page.waitForFunction(
-        () => document.querySelector(".history-list-scroll").scrollTop < 2,
+        () => document.querySelector(".jr-list").scrollTop < 2,
       );
     },
   );
@@ -1469,6 +1992,7 @@ try {
           1,
         );
       await page.keyboard.press("Escape");
+      await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "打开更多入口");
       assert.equal(
         await page
           .getByRole("button", { name: "打开更多入口" })
@@ -1503,11 +2027,11 @@ try {
   for (const [path, selector] of [
     ["/knowledge", ".knowledge-hub"],
     ["/review", ".rs-page"],
-    ["/reviews", ".rp-page"],
+    ["/reviews", ".recap"],
     ["/settings?tab=appearance", ".st-page"],
     ["/today", ".page-surface-today"],
-    ["/search", ".ft-search"],
-    ["/history", ".ft-history"], ["/archive", ".ft-history"], ["/knowledge/trash", ".page-surface-knowledge-trash"],
+    ["/search", ".find-page"],
+    ["/history", ".journal-page"], ["/archive", ".journal-page"], ["/knowledge/trash", ".page-surface-knowledge-trash"],
   ]) {
     await check(`optimized route ${path} remains usable`, async () => {
       await go(path);
@@ -1520,17 +2044,34 @@ try {
       );
     });
   }
+  await check("desktop navigation preloads the Today route and waits for a visit to load editing", async () => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await go("/history");
+    await healthy(".journal-page");
+    const start = scriptRequests.length;
+    const today = page.locator('a.shell-nav-link[href="/today"]');
+    const preload = page.waitForResponse(/\/assets\/TodayPage-[^/]+\.js$/);
+    await today.hover();
+    await preload;
+    const editing = () => scriptRequests.slice(start).some(path => /\/MarkdownEditor-/.test(path));
+    assert(!editing(), "hover only needs the page");
+    assert.equal(new URL(page.url()).pathname, "/history");
+    await today.click();
+    await page.locator(".today-writing-surface .cm-content").waitFor();
+    assert(editing(), "opening the desktop editor starts the editor request");
+  });
   for (const width of [360, 390]) {
     await page.setViewportSize({ width, height: 844 });
     await page.emulateMedia({ colorScheme: width === 360 ? "dark" : "light" });
     for (const [path, selector] of [
       ["/knowledge", ".knowledge-hub"], ["/review", ".rs-page"],
-      ["/reviews", ".rp-page"], ["/settings?tab=appearance", ".st-page"],
-      ["/today", ".page-surface-today"], ["/search", ".ft-search"],
-      ["/history", ".ft-history"], ["/archive", ".ft-history"], ["/knowledge/trash", ".page-surface-knowledge-trash"],
+      ["/reviews", ".recap"], ["/settings?tab=appearance", ".st-page"],
+      ["/today", ".page-surface-today"], ["/search", ".find-page"],
+      ["/history", ".journal-page"], ["/archive", ".journal-page"], ["/knowledge/trash", ".page-surface-knowledge-trash"],
     ]) {
       await check(`mobile route ${path} fits ${width}px and clears navigation`, async () => {
         await go(path); await healthy(selector);
+        await checkMobileTargets();
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
         const main = await page.locator("#main-content").boundingBox();
         const nav = await page.locator(".shell-mobile-nav").boundingBox();
@@ -1542,23 +2083,29 @@ try {
   }
   await page.setViewportSize({ width: 390, height: 844 });
   await check("mobile knowledge bulk selection is explicit and reversible", async () => {
+    const start = scriptRequests.length;
     await go("/knowledge"); await healthy(".kl-card");
+    assert(!scriptRequests.slice(start).some(path => /\/(MarkdownEditor|KnowledgeImportDialog|IntervalChart|CartesianChart)-/.test(path)),
+      "browsing knowledge does not fetch editing, importing or chart code");
     assert(await page.locator(".kl-card-check").first().isHidden());
     await page.locator(".kl-card-menu").first().click();
     await page.getByRole("menuitem", {name:"批量选择", exact:true}).click();
     assert(await page.locator(".kl-card-check").first().isVisible());
-    assert(await page.locator(".kl-batchbar").isVisible());
+    assert(await page.locator(".kl-selection").isVisible());
     const all=page.getByRole("checkbox",{name:"选择当前页全部知识条目",exact:true});
     assert(await all.evaluate(e=>e.indeterminate),"one selected card displays the mixed checkbox state");
     await all.focus();await page.keyboard.press("Space");assert(await all.isChecked());assert(!(await all.evaluate(e=>e.indeterminate)));
     await page.keyboard.press("Space");assert(!(await all.isChecked()));
     await page.getByRole("button", {name:"结束选择", exact:true}).click();
     assert(await page.locator(".kl-card-check").first().isHidden());
-    assert.equal(await page.locator(".kl-batchbar").count(), 0);
+    assert.equal(await page.locator(".kl-selection").count(), 0);
   });
   await check("mobile Today starts with the document and exposes editing on demand", async () => {
+    const start = scriptRequests.length;
     await go(`/today?date=${anchorDate}`);
     await page.locator(".today-reading-title").waitFor();
+    assert(!scriptRequests.slice(start).some(path => /\/(MarkdownEditor|WorkbenchSplit)-/.test(path)),
+      "mobile reading does not fetch the editor or resizable panels");
     assert(await page.locator(".today-actions").count() === 0);
     assert.equal(await page.locator(".cm-editor").count(),0,"reading does not initialize a hidden editor");
     assert(await page.getByLabel("今日记录标题", { exact: true }).count() === 0);
@@ -1585,6 +2132,7 @@ try {
     assert(await page.getByRole("dialog",{name:"AI 总结",exact:true}).evaluate(e=>e.contains(document.activeElement)));
     await page.getByRole("button",{name:"关闭 AI 结果",exact:true}).click();
     await page.getByRole("dialog",{name:"AI 总结",exact:true}).waitFor({state:"hidden"});
+    await page.waitForFunction(element => document.activeElement === element, await trigger.elementHandle());
     assert(await trigger.evaluate(e=>e===document.activeElement));
     await trigger.click();await page.getByRole("dialog",{name:"今日记录操作",exact:true}).waitFor();await shot("today-actions-mobile");await page.keyboard.press("Escape");
   });
@@ -1593,13 +2141,17 @@ try {
     await page.getByRole("heading", { name: "这一天还没有记录", exact: true }).waitFor();
     assert(await page.locator(".cm-editor").isHidden());
     await page.getByRole("button", { name: "开始记录", exact: true }).click();
-    assert(await page.locator(".cm-editor").isVisible());
+    await page.locator(".cm-editor").waitFor({ state: "visible" });
     await page.getByRole("button", { name: "返回阅读", exact: true }).click();
   });
+  await journalNavigationRegression();
+  await searchRegression();
+  await periodLibraryRegression();
+  await knowledgeToolsRegression();
   await check("mobile history reads first and exposes management on demand", async () => {
-    await go("/history"); await healthy(".history-card");
+    await go("/history"); await healthy(".jr-entry");
     assert(await page.locator(".history-card-edit").first().isHidden());
-    const card = page.locator(".history-card-main").nth(2); await card.scrollIntoViewIfNeeded();
+    const card = page.locator(".jr-open").nth(2); await card.scrollIntoViewIfNeeded();
     const before = await page.locator("#main-content").evaluate(e => e.scrollTop);
     await card.click(); await page.locator(".article-detail-body:visible .markdown-content").waitFor();assert.equal(await page.locator(".article-detail-body:visible").count(),1,"only one record reader is visible");
     assert(await page.getByRole("button", { name: "编辑记录", exact: true }).isHidden());
@@ -1608,18 +2160,20 @@ try {
     assert(await page.getByRole("button", { name: "编辑记录", exact: true }).isVisible());
     await page.getByRole("button", { name: "关闭操作面板", exact: true }).click();
     await page.getByRole("dialog",{name:"记录阅读操作",exact:true}).waitFor({state:"hidden"});
-    assert(await page.getByRole("button",{name:"记录阅读操作",exact:true}).evaluate(e=>e===document.activeElement));
+    const readerTrigger = page.getByRole("button", { name: "记录阅读操作", exact: true });
+    await page.waitForFunction(element => document.activeElement === element, await readerTrigger.elementHandle());
+    assert(await readerTrigger.evaluate(e=>e===document.activeElement));
     await page.getByRole("button", { name: "关闭详情", exact: true }).click();
     await page.locator(".article-detail-body:visible").waitFor({state:"hidden"});
     assert(Math.abs(await page.locator("#main-content").evaluate(e => e.scrollTop) - before) <= 2);
   });
   await check("explicit mobile record editing opens the editor directly", async () => {
-    await go("/history"); await healthy(".history-card");
+    await go("/history"); await healthy(".jr-entry");
     await page.getByRole("button",{name:`更多操作：${anchorDate}`,exact:true}).click();
     await page.getByRole("menuitem",{name:"编辑记录",exact:true}).click();
     await page.getByLabel("今日记录标题",{exact:true}).waitFor();
     assert.equal(new URL(page.url()).searchParams.get("tab"),"edit");
-    assert(await page.locator(".cm-editor").isVisible());
+    await page.locator(".cm-editor").waitFor({ state: "visible" });
     await page.getByRole("button",{name:"返回阅读",exact:true}).click();
     await page.locator(".today-reading-title").waitFor();
     await page.waitForFunction(()=>!new URL(location.href).searchParams.has("tab"));
@@ -1637,8 +2191,9 @@ try {
     assert(bounds&&bounds.y>=0&&bounds.y+bounds.height<=nav.y+1,"grading never enters the navigation area");
     await shot("review-reading-first");
   });
+  await reviewSourceRegression();
   await check("mobile period review opens its document before management controls", async () => {
-    await go("/reviews"); await page.locator(".rp-period-copy h3 button").first().click();
+    await go("/reviews"); await page.locator(".rc-copy h3 button").first().click();
     await page.locator(".rp-viewer .review-viewer-body .markdown-content").waitFor();
     const tools=page.getByRole("button",{name:"周期回顾阅读操作",exact:true});
     assert.equal(await tools.getAttribute("aria-expanded"),"false");
@@ -1651,14 +2206,19 @@ try {
   });
   await check("mobile settings uses a complete, visible library category selector", async () => {
     await go("/settings?tab=appearance"); await healthy(".st-main");
-    const selector=page.getByRole("combobox",{name:"设置分类",exact:true});
-    const tab = await selector.boundingBox();
-    assert(tab && tab.x >= 0 && tab.x + tab.width <= 391, "selected category remains visible");
-    assert((await selector.innerText()).includes("外观"));
-    await selector.click();assert.equal(await page.getByRole("option").count(),5,"all five categories remain discoverable");await page.keyboard.press("Escape");
-    await page.getByRole("listbox").waitFor({state:"hidden"});
-    await page.waitForFunction(element=>element===document.activeElement,await selector.elementHandle());
-    assert(await selector.evaluate(e=>e===document.activeElement),"selector restores focus after dismissing its menu");
+    const selector = page.getByRole("tablist", { name: "设置分类", exact: true });
+    const tabs = selector.getByRole("tab");
+    assert.equal(await tabs.count(), 5);
+    for (const item of await tabs.all()) {
+      const box = await item.boundingBox();
+      assert(box && box.x >= 0 && box.x + box.width <= 391, "all categories remain visible");
+    }
+    const active = selector.getByRole("tab", { selected: true });
+    assert.equal(await active.innerText(), "外观");
+    await active.press("ArrowRight");
+    await page.locator("#settings-panel-review").waitFor({ state: "visible" });
+    await active.press("ArrowLeft");
+    await page.waitForFunction(() => document.activeElement?.id === "settings-tab-appearance");
     await shot("settings-reading-first");
   });
   await check("image viewer supports nested dialogs, zoom, gallery and focus return", imageReadingRegression);
@@ -1669,7 +2229,7 @@ try {
     const content=await page.locator(".cm-content").innerText();
     await page.getByRole("separator",{name:"调整编辑与预览区宽度",exact:true}).focus();await page.keyboard.press("ArrowLeft");
     await shot("today-wide-split");
-    await page.setViewportSize({width:1024,height:960});await page.locator("#today-split").waitFor({state:"hidden"});
+    await page.setViewportSize({width:1024,height:960});await page.locator("#today-split .workbench-separator").waitFor({state:"hidden"});
     await page.getByRole("button",{name:"编辑记录",exact:true}).click();assert.equal(await page.locator(".cm-content").innerText(),content);
     await page.getByRole("button",{name:"阅读预览",exact:true}).click();assert(await page.locator(".today-preview-pane").isVisible());assert(await page.locator(".today-editor-pane").isHidden());
     await page.setViewportSize({width:1440,height:960});
@@ -1677,12 +2237,13 @@ try {
   await check("Today Markdown outline, code wrapping and table alignment work across viewports", todayMarkdownRegression);
   await page.setViewportSize({ width: 1440, height: 960 });
   await check("quick navigation loads on demand and restores keyboard focus", async () => {
-    await go("/search");await healthy(".ft-search");
+    await go("/search");await healthy(".find-page");
     const trigger=page.getByRole("button",{name:"打开快速跳转",exact:true});
-    await trigger.click();await page.getByRole("dialog",{name:"快速导航",exact:true}).waitFor();
-    await page.getByPlaceholder("跳转到页面…",{exact:true}).fill("知识");
-    assert(await page.getByRole("option",{name:/知识/}).isVisible());
-    await page.keyboard.press("Escape");await page.getByRole("dialog",{name:"快速导航",exact:true}).waitFor({state:"hidden"});
+    await trigger.click();await page.getByRole("dialog",{name:"快速跳转",exact:true}).waitFor();
+    await page.getByPlaceholder("查找页面、操作或搜索内容…",{exact:true}).fill("知识");
+    assert(await page.getByRole("option",{name:"知识",exact:true}).isVisible());
+    await page.keyboard.press("Escape");await page.getByRole("dialog",{name:"快速跳转",exact:true}).waitFor({state:"hidden"});
+    await page.waitForFunction(element => document.activeElement === element, await trigger.elementHandle());
     assert(await trigger.evaluate(e=>e===document.activeElement));
   });
   await check(
@@ -1709,7 +2270,7 @@ try {
           .locator(".sb-refined")
           .getByRole("link", { name: "搜索", exact: true })
           .click();
-        await probe.locator(".ft-search").waitFor();
+        await probe.locator(".find-page").waitFor();
       } finally {
         await probe.close();
       }

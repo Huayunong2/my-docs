@@ -296,7 +296,7 @@ export default function ExportPanel({
             <span className="settings-export-row-icon" aria-hidden="true"><FileArchive size={17} /></span>
             <div className="settings-export-row-copy min-w-0">
               <p className="text-sm font-semibold text-[var(--ui-text)]">完整迁移包</p>
-              <p className="mt-1 text-xs leading-5 text-[var(--ui-text-muted)]">用于跨服务器迁移今日记录、周期回顾和知识条目。</p>
+              <p className="mt-1 text-xs leading-5 text-[var(--ui-text-muted)]">包含记录及历史版本、日期豁免、周期回顾、空间、知识、复习记录与设置。连接凭据和 AI 配置留在原服务器。</p>
             </div>
             <PrimaryBtn onClick={() => void exportFull()} disabled={busy !== null}>
               {busy === "full" ? busyLabel : "下载迁移包"}

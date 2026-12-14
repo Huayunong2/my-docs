@@ -1,5 +1,6 @@
 import { Input, Textarea } from "./ui/reading-surface";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
   Edit3,
@@ -7,11 +8,11 @@ import {
   PauseCircle,
   PlayCircle,
   Plus,
-  RotateCcw,
   Trash2,
   X,
 } from "lucide-react";
 import * as api from "../lib/api";
+import { useMobileLayout } from "../lib/useMobileLayout";
 import type {
   KnowledgeCardStatus,
   ReviewItem,
@@ -19,7 +20,7 @@ import type {
   ReviewItemType,
 } from "../lib/api";
 import { toast } from "sonner";
-import { useConfirmDialog } from "./ui/Feedback";
+import { InlineError, useConfirmDialog } from "./ui/Feedback";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 
 const itemTypeLabels: Record<ReviewItemType, string> = {
@@ -72,8 +73,17 @@ export default function ReviewItemsPanel({
   cardStatus: KnowledgeCardStatus;
   contentVersion?: number;
 }) {
-  const [items, setItems] = useState<ReviewItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const client = useQueryClient();
+  const queryKey = [...api.knowledgeQueryKeys.reviewItems(cardId), api.getServerUrl(), contentVersion];
+  const questions = useQuery({
+    queryKey,
+    queryFn: ({ signal }) => api.listKnowledgeReviewItems(cardId, { signal }),
+    staleTime: 30_000,
+  });
+  const items = questions.data ?? [];
+  const promptField = useRef<HTMLTextAreaElement>(null);
+  const answerField = useRef<HTMLTextAreaElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [editorOpen, setEditorOpen] = useState(false);
@@ -81,30 +91,44 @@ export default function ReviewItemsPanel({
   const [form, setForm] = useState<ReviewItemForm>(emptyForm);
   const { confirm, dialog } = useConfirmDialog();
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError("");
-    try {
-      setItems(await api.listKnowledgeReviewItems(cardId));
-    } catch (e) {
-      setError(api.getErrorMessage(e));
-    } finally {
-      setLoading(false);
+  const setItems = (change: (items: ReviewItem[]) => ReviewItem[]) => {
+    void client.cancelQueries({ queryKey });
+    client.setQueryData<ReviewItem[]>(queryKey, current => change(current ?? []));
+    void client.invalidateQueries({ queryKey: api.reviewQueryKeys.due });
+    void client.invalidateQueries({ queryKey: ["reviewOverviewStats"] });
+  };
+
+  useLayoutEffect(() => {
+    if (editorOpen) {
+      promptField.current?.focus({ preventScroll: true });
+    } else if (opener.current) {
+      opener.current.focus();
+      opener.current = null;
     }
-  }, [cardId]);
+  }, [editorOpen]);
 
+  const mobile = useMobileLayout();
   useEffect(() => {
-    if (!editorOpen) void load();
-  }, [contentVersion, editorOpen, load]);
+    if (!editorOpen) return;
+    const frame = requestAnimationFrame(() => {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && active.closest(".review-items fieldset")) {
+        active.scrollIntoView({ block: "center" });
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [editorOpen, mobile]);
 
-  const startCreate = () => {
+  const startCreate = (trigger: HTMLElement) => {
+    opener.current = trigger;
     setEditingId(null);
     setForm({ ...emptyForm, status: cardStatus === "confirmed" ? "active" : "suspended" });
     setEditorOpen(true);
     setError("");
   };
 
-  const startEdit = (item: ReviewItem) => {
+  const startEdit = (item: ReviewItem, trigger: HTMLElement) => {
+    opener.current = trigger;
     setEditingId(item.id);
     setForm({
       item_type: item.item_type,
@@ -126,10 +150,12 @@ export default function ReviewItemsPanel({
   };
 
   const save = async () => {
+    if (saving) return;
     const prompt = form.prompt.trim();
     const answer = form.answer.trim();
     if (!prompt || !answer) {
-      setError("复习题需要问题和答案。答案应是能在一次回忆中说完的最小单元。");
+      setError(!prompt ? "请填写问题。" : "请填写答案。");
+      (!prompt ? promptField : answerField).current?.focus();
       return;
     }
     setSaving(true);
@@ -160,17 +186,21 @@ export default function ReviewItemsPanel({
   };
 
   const toggleStatus = async (item: ReviewItem) => {
+    if (saving) return;
+    setSaving(true);
     const nextStatus: ReviewItemStatus = item.status === "active" ? "suspended" : "active";
     try {
       const updated = await api.updateKnowledgeReviewItem(item.id, { status: nextStatus });
       setItems((current) => current.map((candidate) => candidate.id === updated.id ? updated : candidate));
       if (cardStatus !== "confirmed" && nextStatus === "active") {
-        toast.success("复习题已保存；知识条目确认后才会进入队列");
+        toast.success("复习题已保存，知识条目确认后才会进入队列");
       } else {
         toast.success(nextStatus === "active" ? "复习题已恢复" : "复习题已暂停");
       }
     } catch (e) {
       toast.error(api.getErrorMessage(e));
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -181,6 +211,7 @@ export default function ReviewItemsPanel({
       confirmText: "归档",
       danger: true,
     }))) return;
+    setSaving(true);
     try {
       await api.deleteKnowledgeReviewItem(item.id);
       setItems((current) => current.filter((candidate) => candidate.id !== item.id));
@@ -188,22 +219,24 @@ export default function ReviewItemsPanel({
       toast.success("复习题已归档");
     } catch (e) {
       toast.error(api.getErrorMessage(e));
+    } finally {
+      setSaving(false);
     }
   };
 
   return (
-    <section className="ui-panel-muted mt-5 p-4">
+    <section className="review-items ui-panel-muted mt-5 p-4" aria-label="复习题" aria-busy={saving || questions.isFetching}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <h4 className="text-sm font-bold text-[var(--ui-text)]">复习题</h4>
-            <span className="ui-chip h-auto px-2 py-0.5 text-[11px]">{items.length} 道</span>
+            {questions.data && <span className="ui-chip h-auto px-2 py-0.5 text-xs">{items.length} 道</span>}
           </div>
           <p className="mt-1 max-w-2xl text-xs leading-5 text-[var(--ui-text-subtle)]">
-            复习题围绕知识条目正文设计；正文更新后，相关题目会标记为过时。
+            修改正文后，请核对标有“正文已变更”的复习题。
           </p>
         </div>
-        <button type="button" onClick={startCreate} className="ui-button-secondary h-11 min-h-11 shrink-0 px-2.5 text-xs md:h-9 md:min-h-9">
+        <button type="button" disabled={saving || editorOpen || !questions.data} onClick={e => startCreate(e.currentTarget)} className="ui-button-secondary h-11 min-h-11 shrink-0 px-2.5 text-xs md:h-9 md:min-h-9">
           <Plus size={13} /> 添加复习题
         </button>
       </div>
@@ -214,13 +247,14 @@ export default function ReviewItemsPanel({
         </div>
       )}
 
-      {error && !editorOpen && <div className="ui-alert-bad mt-3 px-3 py-2 text-xs">{error}</div>}
+      {questions.isError && <InlineError message={questions.data ? "刷新失败，显示上次读取的复习题。" : "复习题暂时无法读取。"}
+        retrying={questions.isFetching} onRetry={() => void questions.refetch()} />}
 
-      {loading ? (
-        <div className="mt-4 flex items-center gap-2 text-xs text-[var(--ui-text-subtle)]">
+      {questions.isError && !questions.data ? null : questions.isPending ? (
+        <div role="status" className="mt-4 flex items-center gap-2 text-xs text-[var(--ui-text-subtle)]">
           <LoaderCircle size={13} className="animate-spin" /> 加载复习题…
         </div>
-      ) : items.length === 0 ? (
+      ) : items.length === 0 ? !editorOpen && (
         <div className="mt-4 rounded-lg border border-dashed border-[var(--ui-border)] px-3 py-4 text-center text-xs leading-5 text-[var(--ui-text-subtle)]">
           还没有复习题。正文可以很长，先从一个能在 30 秒内回答的问题开始。
         </div>
@@ -228,7 +262,7 @@ export default function ReviewItemsPanel({
         <div className="mt-4 grid gap-2">
           {items.map((item) => (
             <div key={item.id} className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] p-3">
-              <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="review-item-row flex flex-wrap items-start justify-between gap-2">
                 <div className="min-w-0 flex-1">
                   <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
                     <span className="ui-chip h-auto px-2 py-0.5 text-[11px]">{itemTypeLabels[item.item_type]}</span>
@@ -246,11 +280,12 @@ export default function ReviewItemsPanel({
                   )}
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
-                  <button type="button" onClick={() => startEdit(item)} className="ui-icon-button h-11 w-11 md:h-9 md:w-9" title="编辑复习题" aria-label="编辑复习题">
+                  <button type="button" disabled={saving || editorOpen} onClick={e => startEdit(item, e.currentTarget)} className="ui-icon-button h-11 w-11 md:h-9 md:w-9" title="编辑复习题" aria-label="编辑复习题">
                     <Edit3 size={13} />
                   </button>
                   <button
                     type="button"
+                    disabled={saving || editorOpen}
                     onClick={() => void toggleStatus(item)}
                     className="ui-icon-button h-11 w-11 md:h-9 md:w-9"
                     title={item.status === "active" ? "暂停复习题" : "恢复复习题"}
@@ -258,7 +293,7 @@ export default function ReviewItemsPanel({
                   >
                     {item.status === "active" ? <PauseCircle size={14} /> : <PlayCircle size={14} />}
                   </button>
-                  <button type="button" onClick={() => void archive(item)} className="ui-icon-button h-11 w-11 text-[var(--ui-danger-text)] md:h-9 md:w-9" title="归档复习题" aria-label="归档复习题">
+                  <button type="button" disabled={saving || editorOpen} onClick={() => void archive(item)} className="ui-icon-button h-11 w-11 text-[var(--ui-danger-text)] md:h-9 md:w-9" title="归档复习题" aria-label="归档复习题">
                     <Trash2 size={13} />
                   </button>
                 </div>
@@ -269,17 +304,27 @@ export default function ReviewItemsPanel({
       )}
 
       {editorOpen && (
-        <div className="ui-editor-surface mt-4 p-3">
+        <div className="ui-editor-surface mt-4 p-3" onKeyDown={event => {
+          if (event.nativeEvent.isComposing || event.defaultPrevented) return;
+          if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+            event.preventDefault();
+            if (!event.repeat) void save();
+          }
+          if (event.key === "Escape") {
+            event.preventDefault();
+            cancelEdit();
+          }
+        }}>
           <div className="mb-3 flex items-center justify-between gap-2">
             <div>
               <div className="text-xs font-bold text-[var(--ui-text)]">{editingId ? "编辑复习题" : "添加复习题"}</div>
             </div>
-            <button type="button" onClick={cancelEdit} className="ui-icon-button h-11 w-11 md:h-9 md:w-9" title="取消" aria-label="取消编辑复习题">
+            <button type="button" onClick={cancelEdit} disabled={saving} className="ui-icon-button h-11 w-11 md:h-9 md:w-9" title="取消" aria-label="取消编辑复习题">
               <X size={14} />
             </button>
           </div>
-          <div className="grid gap-3">
-            <div className="grid gap-3 sm:grid-cols-[160px_160px_1fr]">
+          <fieldset className="grid min-w-0 gap-3" disabled={saving}>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="grid gap-1 text-[11px] font-medium text-[var(--ui-text-subtle)]">
                 类型
                 <Select value={form.item_type} onValueChange={(value) => setForm((current) => ({ ...current, item_type: value as ReviewItemType }))}>
@@ -298,13 +343,26 @@ export default function ReviewItemsPanel({
                   </SelectContent>
                 </Select>
               </label>
-              <div className="hidden sm:block" />
             </div>
-            <Textarea value={form.prompt} onChange={(event) => setForm((current) => ({ ...current, prompt: event.target.value }))} placeholder="问题：例如“C++ 中 vector 扩容时迭代器何时失效？”" className="ui-textarea min-h-[76px] text-sm leading-5" />
-            <Textarea value={form.answer} onChange={(event) => setForm((current) => ({ ...current, answer: event.target.value }))} placeholder="答案：只写回答这个问题所需的最小充分内容，可使用 Markdown。" className="ui-textarea min-h-[120px] text-sm leading-5" />
-            <Input value={form.hint} onChange={(event) => setForm((current) => ({ ...current, hint: event.target.value }))} placeholder="提示（可选）" className="ui-field h-11 min-h-11 text-xs md:h-9 md:min-h-9" />
-          </div>
-          {error && <div className="ui-alert-bad mt-3 px-3 py-2 text-xs">{error}</div>}
+            <label className="grid gap-1 text-sm font-medium">
+              问题
+              <Textarea ref={promptField} value={form.prompt} aria-invalid={!!error && !form.prompt.trim()}
+                onChange={event => { setError(""); setForm({ ...form, prompt: event.target.value }); }}
+                placeholder="例如，vector 扩容时哪些迭代器会失效？" className="ui-textarea min-h-[76px] font-normal" />
+            </label>
+            <label className="grid gap-1 text-sm font-medium">
+              答案
+              <Textarea ref={answerField} value={form.answer} aria-invalid={!!error && !!form.prompt.trim() && !form.answer.trim()}
+                onChange={event => { setError(""); setForm({ ...form, answer: event.target.value }); }}
+                placeholder="写下关键结论，支持 Markdown" className="ui-textarea min-h-[120px] font-normal" />
+            </label>
+            <label className="grid gap-1 text-sm font-medium">
+              提示（可选）
+              <Input value={form.hint} onChange={event => setForm({ ...form, hint: event.target.value })}
+                placeholder="给自己一个回忆线索" className="ui-field h-11 font-normal" />
+            </label>
+          </fieldset>
+          {error && <InlineError message={error} />}
           <div className="mt-3 flex justify-end gap-2">
             <button type="button" onClick={cancelEdit} disabled={saving} className="ui-button-secondary h-11 min-h-11 px-2.5 text-xs md:h-9 md:min-h-9">取消</button>
             <button type="button" onClick={() => void save()} disabled={saving} className="ui-button-primary h-11 min-h-11 px-2.5 text-xs md:h-9 md:min-h-9">
@@ -315,10 +373,6 @@ export default function ReviewItemsPanel({
         </div>
       )}
 
-      <div className="mt-3 flex items-center gap-1.5 text-[11px] text-[var(--ui-text-subtle)]">
-        <RotateCcw size={12} />
-        <span>编辑正文会让旧题变为“正文已变更”，复习前请重新核对答案。</span>
-      </div>
       {dialog}
     </section>
   );

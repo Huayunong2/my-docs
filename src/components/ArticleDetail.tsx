@@ -5,7 +5,7 @@ import { CalendarDays, Check, Copy, Edit3, Folder, Maximize2, Minimize2, Trash2,
 import { toast } from "sonner";
 import type { Article } from "../lib/api";
 import { copyText } from "../lib/clipboard";
-import MarkdownContent from "./MarkdownContent";
+import DeferredMarkdown from "./workspace/DeferredMarkdown";
 import SearchText from "./SearchText";
 import MarkdownOutline from "./MarkdownOutline";
 import SourceExcerptMatch from "./SourceExcerptMatch";
@@ -16,10 +16,12 @@ export default function ArticleDetail({
   onClose,
   onEdit,
   onDelete,
+  deletingId,
   highlight = "",
   searchQuery,
   onWikiLink,
   returnFocusRef,
+  returnLabel,
   onToggleFocus,
   focused = false,
 }: {
@@ -28,13 +30,16 @@ export default function ArticleDetail({
   onClose: () => void;
   onToggleFocus?: () => void;
   focused?: boolean;
-  onEdit: (date: string) => void;
+  onEdit?: (date: string) => void;
+  returnLabel?: string;
   onDelete?: (article: Article) => void;
+  deletingId?: string | null;
   highlight?: string;
   searchQuery?: string;
   onWikiLink?: (term: string) => void;
   returnFocusRef?: RefObject<HTMLElement | null>;
 }) {
+  const [bodyReady, setBodyReady] = useState(false);
   const [copied, setCopied] = useState(false);
   const tags = article.tags;
   const spaces = article.spaces || [];
@@ -87,7 +92,7 @@ export default function ArticleDetail({
             )}
             {mode === "modal" && (
               <Dialog.Description className="sr-only">
-                查看每日记录详情，可复制、编辑或将这条记录移入回收站。
+                查看今日记录正文与来源信息。
               </Dialog.Description>
             )}
             {(tags.length > 0 || spaces.length > 0) && (
@@ -106,12 +111,13 @@ export default function ArticleDetail({
             )}
           </div>
           <div className="article-detail-actions flex shrink-0 flex-wrap items-center gap-1 self-end" role="group" aria-label="记录操作">
-            <MarkdownOutline surface={body} content={readableContent} scrollSurface />
+            {bodyReady && <MarkdownOutline surface={body} content={readableContent} scrollSurface />}
             <ReadingActions label="记录阅读操作" actions={[
               ...(onToggleFocus ? [{ id:"focus", label:focused ? "退出专注阅读" : "专注阅读", icon:focused ? <Minimize2 size={14}/> : <Maximize2 size={14}/>, onSelect:onToggleFocus }] : []),
               { id:"copy", label:copied ? "已复制记录内容" : "复制记录内容", icon:copied ? <Check size={14}/> : <Copy size={14}/>, onSelect: () => void copyContent() },
-              { id:"edit", label:"编辑记录", icon:<Edit3 size={14}/>, onSelect: () => onEdit(article.date) },
-              ...(onDelete ? [{id:"delete", label:"移入记录回收站", variant:"danger" as const, icon:<Trash2 size={14}/>, onSelect: () => onDelete(article)}] : []),
+              ...(onEdit ? [{ id:"edit", label:"编辑记录", disabled: deletingId === article.id, icon:<Edit3 size={14}/>, onSelect: () => onEdit(article.date) }] : []),
+              ...(onDelete ? [{id:"delete", label: deletingId === article.id ? "正在移入…" : "移入记录回收站", disabled: !!deletingId,
+                variant:"danger" as const, icon:<Trash2 size={14}/>, onSelect: () => onDelete(article)}] : []),
             ]}/>
             <button type="button" onClick={onClose} className="article-detail-close-button ui-icon-button" title="关闭" aria-label="关闭详情">
               <X size={16} />
@@ -123,8 +129,8 @@ export default function ArticleDetail({
         <div className="ui-reader">
           <SourceExcerptMatch source={article.content} excerpt={highlight} />
           {searchQuery
-            ? <SearchText content={readableContent} query={searchQuery} onSearch={onWikiLink} modal />
-            : <MarkdownContent content={readableContent} onWikiLink={onWikiLink} />}
+            ? <SearchText onReady={setBodyReady} content={readableContent} query={searchQuery} onSearch={onWikiLink} modal />
+            : <DeferredMarkdown onReady={setBodyReady} content={readableContent} onWikiLink={onWikiLink} />}
         </div>
       </div>
       <div className="ui-modal-meta ui-soft-divider border-t px-4 py-3 text-xs text-[var(--ui-text-subtle)] md:px-6">
@@ -133,9 +139,9 @@ export default function ArticleDetail({
             <span>共 {article.word_count} 字</span>
             <span className="truncate" title={article.updated_at}>更新于 {formatUpdatedAt(article.updated_at)}</span>
           </div>
-          {highlight.trim() && (
+          {(highlight.trim() || returnLabel) && (
             <button type="button" onClick={onClose} className="ui-button-primary min-h-11 shrink-0 self-end text-xs md:min-h-0 md:self-auto">
-              返回知识条目
+              {returnLabel || "返回知识条目"}
             </button>
           )}
         </div>
@@ -169,7 +175,7 @@ export default function ArticleDetail({
           onCloseAutoFocus={(event) => {
             if (!returnFocusRef?.current) return;
             event.preventDefault();
-            returnFocusRef.current.focus();
+            returnFocusRef.current.focus({ preventScroll: true });
           }}
         >
           <div

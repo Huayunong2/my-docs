@@ -171,3 +171,98 @@ fn knowledge_workspace_benchmark() {
         }
     }
 }
+
+/// Exercise the same public handlers used on a cold page visit, including
+/// blocking task scheduling. Setup, HTTP and serialization are not timed.
+#[tokio::test]
+#[ignore = "synthetic workspace reads; run with --ignored --nocapture"]
+async fn workspace_read_benchmark() {
+    use crate::models::{DueQuery, StatsMonthQuery};
+    use axum::extract::{Query, State};
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
+
+    let mut db = Database::new_in_memory().unwrap();
+    let tx = db.conn.transaction().unwrap();
+    let body = "性能验证：知识条目正文与复习题。".repeat(150);
+    for i in 0..5000 {
+        tx.execute(
+            "INSERT INTO knowledge_cards(id,card_type,status,title,content,tags,created_at,updated_at)
+             VALUES(?1,'concept','confirmed',?1,?2,?3,'2026-01-01','2026-01-01')",
+            params![format!("entry-{i}"), body, format!(r#"["性能","主题{}"]"#, i%32)],
+        ).unwrap();
+        tx.execute(
+            "INSERT INTO review_items(id,knowledge_card_id,item_type,status,prompt,answer,created_at,updated_at,next_review_at)
+             VALUES(?1,?2,'basic','active','提示','答案','2026-01-01','2026-01-01','2026-01-02')",
+            params![format!("item-{i}"),format!("entry-{i}")],
+        ).unwrap();
+    }
+    let long = body.repeat(10);
+    for day in 1..=31 {
+        tx.execute(
+            "INSERT INTO articles(id,date,title,content,mood,word_count,created_at,updated_at)
+             VALUES(?1,?1,'长记录',?2,'专注',?3,?1,?1)",
+            params![
+                format!("2026-01-{day:02}"),
+                long,
+                long.chars().count() as i64
+            ],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    let data = Arc::new(Mutex::new(db));
+    let mut measurements = BTreeMap::<&str, Vec<f64>>::new();
+    for sample in 0..27 {
+        let mut start = Instant::now();
+        let mut mark = |name| {
+            if sample >= 2 {
+                measurements
+                    .entry(name)
+                    .or_default()
+                    .push(start.elapsed().as_secs_f64() * 1000.);
+            }
+            start = Instant::now();
+        };
+        let tags = crate::knowledge::list_tags(State(data.clone()))
+            .await
+            .unwrap();
+        assert_eq!(tags.0[0].count, 5000);
+        mark("knowledge_tags");
+        let summary = crate::knowledge::summary(
+            State(data.clone()),
+            Query(crate::knowledge::KnowledgeSummaryQuery { project: None }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(summary.0.confirmed, 5000);
+        mark("knowledge_summary");
+        let page = data.lock().unwrap().articles().list_page(1, 20).unwrap();
+        assert_eq!(page.items.len(), 20);
+        mark("history_list");
+        let matches = data.lock().unwrap().articles().search("性能验证").unwrap();
+        assert_eq!(matches.len(), 31);
+        mark("history_search");
+        let days = crate::stats::get_month_stats(
+            State(data.clone()),
+            Query(StatsMonthQuery {
+                year: 2026,
+                month: 1,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(days.0.len(), 31);
+        mark("month_stats");
+        let due =
+            crate::review::due_cards(State(data.clone()), Query(DueQuery { limit: Some(20) }))
+                .await
+                .unwrap();
+        assert_eq!(due.0.cards.len(), 20);
+        mark("review_due");
+    }
+    for (name, mut times) in measurements {
+        times.sort_by(f64::total_cmp);
+        println!("{name} median_ms={:.3} p95_ms={:.3}", times[12], times[23]);
+    }
+}

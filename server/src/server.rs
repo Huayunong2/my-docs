@@ -283,7 +283,8 @@ async fn import_full_package(
                     crate::full_package::PackageImportError::Invalid(message) => {
                         (StatusCode::BAD_REQUEST, message)
                     }
-                    crate::full_package::PackageImportError::Storage(message) => {
+                    crate::full_package::PackageImportError::Storage(message)
+                    | crate::full_package::PackageImportError::Rollback(message) => {
                         (StatusCode::INTERNAL_SERVER_ERROR, message)
                     }
                 }
@@ -362,6 +363,7 @@ fn build_router(db: Database) -> Router {
     let state: AppState = Arc::new(Mutex::new(db));
 
     let api_router = Router::new()
+        .merge(crate::agent::management())
         .route(
             "/articles",
             axum::routing::get(articles::list_articles).post(articles::create_article),
@@ -636,7 +638,10 @@ fn build_router(db: Database) -> Router {
 
     Router::new()
         .route("/health", axum::routing::get(health_check))
-        .nest("/api", api_router)
+        .nest(
+            "/api",
+            api_router.merge(crate::agent::protocol(state.clone())),
+        )
         .layer(configured_cors())
         .layer(middleware::from_fn(add_security_headers))
         // Browser history routes (e.g. /knowledge/<cardId>) must resolve to the

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -6,6 +6,7 @@ import {
   Clock3, CornerDownLeft, FileText, History, Layers3, LoaderCircle, PenLine, Search, SearchX, X,
 } from "lucide-react";
 import * as api from "../lib/api";
+import { articleDetailQuery, invalidateArticleQueries } from "../lib/articleQueries";
 import { offerArticleUndo } from "../lib/articleUndo";
 import { cardStatusLabels, cardTypeLabels } from "../lib/cardLabels";
 import { knowledgePreview, knowledgeDate } from "../lib/knowledgePresentation";
@@ -44,28 +45,35 @@ function queryTerms(query: string): string[] {
     .slice(0, 12);
 }
 
-function HighlightText({ text, query }: { text: string; query: string }) {
-  const terms = queryTerms(query);
-  if (!terms.length || !text) return <>{text}</>;
-
-  const pattern = new RegExp(`(${terms.map(escapeRegExp).join("|")})`, "gi");
-  return (
-    <>
-      {text.split(pattern).map((part, index) => {
-        const matched = terms.some(
-          (term) => part.toLowerCase() === term.toLowerCase(),
-        );
-        return matched ? (
-          <mark key={`${part}-${index}`} className="ui-mark px-0.5">
-            {part}
-          </mark>
-        ) : (
-          <span key={`${part}-${index}`}>{part}</span>
-        );
-      })}
-    </>
-  );
+function HighlightText({ text, pattern }: { text: string; pattern: RegExp | null }) {
+  if (!pattern || !text) return <>{text}</>;
+  return <>{text.split(pattern).map((part, index) => index % 2
+    ? <mark key={index} className="ui-mark px-0.5">{part}</mark>
+    : part)}</>;
 }
+
+const ResultSummary = memo(function ResultSummary({ hit, query, pattern }: {
+  hit: SearchHit; query: string; pattern: RegExp | null;
+}) {
+  const { Icon, label } = scopes[hit.kind];
+  const blurb = hit.kind === "cards" ? knowledgePreview(hit.item, query)
+    : excerptNear(hit.kind === "articles" ? hit.item.preview : hit.item.content, query);
+  const extra = hit.kind === "articles" ? hit.item.spaces?.[0] : hit.kind === "cards"
+    ? [cardTypeLabels[hit.item.card_type], cardStatusLabels[hit.item.status]].join(" · ")
+    : `${hit.item.kind === "weekly" ? "周复盘" : "月复盘"} · v${hit.item.version}`;
+  return <>
+    <span className="find-meta">
+      <span><Icon size={14} />{label}</span>
+      {extra && <span className="find-context" title={extra}>{extra}</span>}
+      <time dateTime={hit.date}>{knowledgeDate(hit.date)}</time>
+    </span>
+    <strong><HighlightText text={hit.title || "无标题"} pattern={pattern} /></strong>
+    {blurb && <span className="find-summary"><HighlightText text={blurb} pattern={pattern} /></span>}
+    {hit.kind !== "reviews" && !!hit.item.tags.length && <span className="find-row-tags">
+      {hit.item.tags.slice(0, 3).map(t => <span key={t}>#{t}</span>)}
+    </span>}
+  </>;
+});
 
 type Props = {
   onEditDate: (date: string) => void;
@@ -105,6 +113,7 @@ export default function SearchPage({
   const list = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLElement | null>(null);
   const [detail, setDetail] = useState<api.Article | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [review, setReview] = useState<api.Review | null>(null);
   const [error, setError] = useState("");
   const [opening, setOpening] = useState("");
@@ -121,11 +130,12 @@ export default function SearchPage({
     else removeSessionStorage(historyKey);
   };
   const remember = (term: string) => saveTerms(addTerm(recent, term));
-  const change = (text: string, nextScope = scope, nextPage = 1, nextTag = "", replace = false) => {
+  const change = useCallback((text: string, nextScope = scope, nextPage = 1, nextTag = "", replace = false) => {
     setInput(text);
     setKeyboard(false);
     onChange(text.trim(), nextScope, nextPage, nextTag, replace);
-  };
+  }, [onChange, scope]);
+  const searchAll = useCallback((term: string) => change(term, "all"), [change]);
   useEffect(() => { setInput(q); }, [q]);
   useEffect(() => {
     if (composing || input.trim() === q) return;
@@ -162,16 +172,21 @@ export default function SearchPage({
     enabled: !!q && (scope === "all" || scope === "reviews"),
     staleTime,
   });
-  useEffect(() => {
-    if (scope === "cards" && q && cards.data?.has_more)
+  const nextPageIntent = () => {
+    if (scope === "cards" && q && cards.data?.has_more) {
       void client.prefetchQuery(cardPageOptions(q, page + 1));
-  }, [client, cards.data, page, q, scope]);
+    }
+  };
 
   const sources = { articles, cards, reviews };
   const visible = (Object.keys(sources) as (keyof typeof sources)[]).filter(k => scope === "all" || scope === k);
   const busy = !!q && visible.some(k => sources[k].isFetching);
   const failures = visible.filter(k => sources[k].isError);
-  const tags = [...new Set(articles.data?.flatMap(a => a.tags))];
+  const tags = useMemo(() => [...new Set(articles.data?.flatMap(a => a.tags))], [articles.data]);
+  const pattern = useMemo(() => {
+    const terms = queryTerms(q);
+    return terms.length ? new RegExp(`(${terms.map(escapeRegExp).join("|")})`, "giu") : null;
+  }, [q]);
   const hits = useMemo(() => searchHits(
     scope === "all" || scope === "articles" ? (articles.data ?? []).filter(a => !tag || a.tags.includes(tag)) : [],
     scope === "all" || scope === "cards" ? cards.data?.cards ?? [] : [],
@@ -188,7 +203,10 @@ export default function SearchPage({
   const hasMore = scope === "cards" ? cards.data?.has_more : scope === "reviews" && reviews.data?.has_more;
   const paginated = scope === "cards" || scope === "reviews";
   const rememberPosition = (key: string) => {
-    writeSessionStorage(positionKey, JSON.stringify({ locationKey, key, top: list.current?.scrollTop ?? 0 }));
+    writeSessionStorage(positionKey, JSON.stringify({
+      locationKey, key, top: list.current?.scrollTop ?? 0,
+      mainTop: document.getElementById("main-content")?.scrollTop ?? 0,
+    }));
   };
   useEffect(() => {
     if (busy || !hits.length) return;
@@ -199,15 +217,15 @@ export default function SearchPage({
       const saved = JSON.parse(raw);
       if (saved?.locationKey !== locationKey || !hits.some(h => h.key === saved.key)) return;
       setSelection(saved.key);
-      if (list.current) list.current.scrollTop = Number(saved.top) || 0;
+      const main = document.getElementById("main-content");
+      if (main) main.scrollTop = Number(saved.mainTop) || 0;
+      if (list.current) {
+        list.current.scrollTop = Number(saved.top) || 0;
+        const row = hits.findIndex(hit => hit.key === saved.key);
+        list.current.querySelectorAll<HTMLElement>(".find-main")[row]?.focus({ preventScroll: true });
+      }
     } catch { /* An expired navigation snapshot is optional. */ }
   }, [busy, hits, locationKey]);
-
-  const loadArticle = (id: string) => client.fetchQuery({
-    queryKey: ["searchArticle", server, id],
-    queryFn: ({ signal }) => api.getArticle(id, { signal }),
-    staleTime: 5000,
-  });
 
   const open = async (hit: SearchHit, trigger: HTMLElement) => {
     remember(q);
@@ -223,7 +241,7 @@ export default function SearchPage({
     else {
       setOpening(hit.key);
       try {
-        const article = await loadArticle(hit.item.id);
+        const article = await client.fetchQuery(articleDetailQuery(hit.item.id));
         if (request.current === token) setDetail(article);
       } catch (e) {
         if (request.current === token) setError(api.getErrorMessage(e));
@@ -235,28 +253,26 @@ export default function SearchPage({
   const edit = (date: string, key: string) => {
     remember(q);
     rememberPosition(key);
-    void client.invalidateQueries({ queryKey: ["knowledgeSearch", "articles"], refetchType: "none" });
-    void client.invalidateQueries({ queryKey: ["searchArticle"], refetchType: "none" });
     onEditDate(date);
   };
   const remove = async (article: api.Article) => {
+    if (deletingId) return;
     if (!await confirm({
       title: "移入记录回收站",
       message: `确定要把 ${article.date} 的记录移入回收站吗？正文和空间关系会保留，可随时恢复。`,
       confirmText: "移入回收站", danger: true,
     })) return;
     const refresh = async () => {
-      await Promise.all([
-        client.invalidateQueries({ queryKey: ["knowledgeSearch", "articles"] }),
-        client.invalidateQueries({ queryKey: ["searchStart"] }),
-      ]);
+      await invalidateArticleQueries(client);
     };
+    setDeletingId(article.id);
     try {
       await api.deleteArticle(article.id);
-      setDetail(null);
-      await refresh();
+      setDetail(current => current?.id === article.id ? null : current);
       offerArticleUndo(article, refresh);
+      await invalidateArticleQueries(client, { removedId: article.id });
     } catch (e) { setError(api.getErrorMessage(e)); }
+    finally { setDeletingId(null); }
   };
 
   const step = (delta: number) => {
@@ -278,7 +294,7 @@ export default function SearchPage({
           change(input);
         }}>
           <Search size={20} />
-          <Input type="search" autoComplete="off" ref={inputRef} value={input}
+          <Input type="search" enterKeyHint="search" autoComplete="off" ref={inputRef} value={input}
             aria-label="搜索记录、知识或复盘" placeholder={scope === "all" ? "搜索记录、知识和复盘" : "搜索" + scopes[scope].label}
             onChange={e => { setInput(e.target.value); setKeyboard(false); }}
             onCompositionStart={() => setComposing(true)}
@@ -305,7 +321,7 @@ export default function SearchPage({
         <TabsList className="find-tabs" aria-label="搜索范围">
           {scopeKeys.map(k => {
             const { Icon, label } = scopes[k];
-            return <TabsTrigger key={k} value={k}>
+            return <TabsTrigger key={k} value={k} aria-controls="search-results">
               <Icon size={16} />{label}
               {q && counts[k] !== undefined && <small>{counts[k]}{k === "articles" && counts[k] === 50 ? "+" : ""}</small>}
             </TabsTrigger>;
@@ -321,10 +337,10 @@ export default function SearchPage({
       )}
       {error && <div className="ui-alert-bad" role="alert">{error}<IconButton label="关闭操作错误" variant="ghost" onClick={() => setError("")}><X /></IconButton></div>}
       {q && failures.map(k => <InlineError key={k} message={`${scopes[k].label}搜索失败，${api.getErrorMessage(sources[k].error)}`} onRetry={() => void sources[k].refetch()} />)}
-      {!q ? <SearchStart recent={recent} remove={saveTerms} run={term => { remember(term); change(term); }}
-        openArticle={(article, target) => void open({ key: "a-" + article.id, date: article.date, item: article, title: article.title, kind: "articles" }, target)} />
+      {!q ? <SearchStart recent={recent} scope={scope} remove={saveTerms} run={term => { remember(term); change(term); }}
+        onOpen={(hit, trigger) => void open(hit, trigger)} />
       : <div className="find-workspace">
-        <div className="find-list" ref={list} aria-busy={busy}>
+        <div className="find-list" id="search-results" role="tabpanel" aria-label="搜索结果" ref={list} aria-busy={busy}>
           {busy && !hits.length ? <LoadingState label="正在查找…" rows={4} /> :
             !hits.length && !failures.length ? <div className="find-empty">
               <SearchX size={30} /><h2>没有找到匹配的内容</h2>
@@ -333,30 +349,20 @@ export default function SearchPage({
             </div> : null}
           {hits.length > 0 && <div className="find-caption" role="status">
             {scope === "all" ? "综合结果" : scopes[scope].label} · {hits.length} 项
+            {paginated && !!counts[scope] && counts[scope] > hits.length && `（共 ${counts[scope]} 项）`}
             <span>{scope === "all" ? "标题匹配优先" : ""}</span>
+            {keyboard && selected && <span className="sr-only">已选第 {index + 1} 项，{selected.title || "无标题"}</span>}
           </div>}
           {hits.map(hit => {
-            const { Icon, label } = scopes[hit.kind];
-            const blurb = hit.kind === "cards" ? knowledgePreview(hit.item, q)
-              : excerptNear(hit.kind === "articles" ? hit.item.preview : hit.item.content, q);
-            const extra = hit.kind === "articles" ? hit.item.spaces?.[0] : hit.kind === "cards"
-              ? [cardTypeLabels[hit.item.card_type], cardStatusLabels[hit.item.status]].join(" · ")
-              : `${hit.item.kind === "weekly" ? "周复盘" : "月复盘"} · v${hit.item.version}`;
-            const body = <>
-              <span className="find-meta"><span><Icon size={14} />{label}</span>{extra}<time>{knowledgeDate(hit.date)}</time></span>
-              <strong><HighlightText text={hit.title || "无标题"} query={q} /></strong>
-              <span className="find-summary"><HighlightText text={blurb} query={q} /></span>
-              {hit.kind !== "reviews" && !!hit.item.tags.length && <span className="find-row-tags">
-                {hit.item.tags.slice(0, 3).map(t => <span key={t}>#{t}</span>)}
-              </span>}
-            </>;
+            const body = <ResultSummary hit={hit} query={q} pattern={pattern} />;
             const activate = (target: HTMLElement) => {
               if (wide) { setSelection(hit.key); setKeyboard(false); }
               else void open(hit, target);
             };
             return <article className="find-row" key={hit.key} data-kind={hit.kind}
-              data-selected={(wide || keyboard) && selected.key === hit.key}>
-              {hit.kind === "cards" ? <Link className="find-main" to="/knowledge/$cardId" params={{ cardId: hit.item.id }}
+              data-selected={(wide || keyboard) && selected.key === hit.key}
+              aria-current={(wide || keyboard) && selected.key === hit.key ? true : undefined}>
+              {hit.kind === "cards" ? <Link className="find-main" preload={wide ? false : "intent"} data-card-id={hit.item.id} to="/knowledge/$cardId" params={{ cardId: hit.item.id }}
                 search={{ view: "detail", returnTo: window.location.pathname + window.location.search }}
                 onClick={e => { if (!(e.ctrlKey || e.metaKey || e.shiftKey || e.altKey)) { e.preventDefault(); activate(e.currentTarget); } }}>
                 {body}</Link> : <button type="button" className="find-main" onClick={e => activate(e.currentTarget)}>{body}</button>}
@@ -374,18 +380,18 @@ export default function SearchPage({
           </div>}
           {paginated && (page > 1 || hasMore) && <footer className="find-pager">
             <Button disabled={busy || page < 2} onClick={() => change(q, scope, page - 1)}><ChevronLeft size={15} />上一页</Button>
-            <span>第 {page} 页</span>
-            <Button disabled={busy || !hasMore} onClick={() => change(q, scope, page + 1)}>下一页<ChevronRight size={15} /></Button>
+            <span>第 {page} / {Math.max(page, Math.ceil((counts[scope] || 0) / 24))} 页</span>
+            <Button disabled={busy || !hasMore} onPointerEnter={nextPageIntent} onFocus={nextPageIntent} onClick={() => change(q, scope, page + 1)}>下一页<ChevronRight size={15} /></Button>
           </footer>}
         </div>
         {wide && selected && <Preview key={selected.key} hit={selected} query={q} onOpen={el => void open(selected, el)}
-          onSearch={term => change(term, "all")} />}
+          onSearch={searchAll} />}
       </div>}
-      {detail && <ArticleDetail article={detail} onClose={() => setDetail(null)} onEdit={date => edit(date, "a-" + detail.id)}
+      {detail && <ArticleDetail article={detail} deletingId={deletingId} onClose={() => setDetail(null)} onEdit={date => edit(date, "a-" + detail.id)}
         onWikiLink={term => { setDetail(null); change(term, "all"); }} onDelete={remove} returnFocusRef={opener} searchQuery={q} />}
       {review && <ReviewViewerModal review={review} title={review.title} content={review.content} saving={false} readOnly
         onTitleChange={() => {}} onContentChange={() => {}} onSave={() => false} onConfirm={() => false} onDelete={() => false}
-        onClose={() => setReview(null)} onRestoreFocus={() => opener.current?.focus()} />}
+        onClose={() => setReview(null)} onRestoreFocus={() => opener.current?.focus({preventScroll: true})} />}
       {dialog}
     </div>
   );
@@ -394,11 +400,7 @@ export default function SearchPage({
 function Preview({ hit, query, onOpen, onSearch }: {
   hit: SearchHit; query: string; onOpen: (element: HTMLElement) => void; onSearch: (term: string) => void;
 }) {
-  const article = useQuery({
-    queryKey: ["searchArticle", api.getServerUrl(), hit.item.id],
-    queryFn: ({ signal }) => api.getArticle(hit.item.id, { signal }),
-    enabled: hit.kind === "articles", staleTime: 5000,
-  });
+  const article = useQuery(articleDetailQuery(hit.kind === "articles" ? hit.item.id : null));
   const body = hit.kind === "articles" ? article.data?.content : hit.item.content;
   const { Icon, label } = scopes[hit.kind];
   return <aside className="find-preview" aria-label="原文预览">
@@ -419,12 +421,32 @@ function Preview({ hit, query, onOpen, onSearch }: {
   </aside>;
 }
 
-function SearchStart({ recent, remove, run, openArticle }: {
+function SearchStart({ recent, remove, run, scope, onOpen }: {
   recent: string[]; remove: (values: string[]) => void; run: (term: string) => void;
-  openArticle: (article: api.ArticleSummary, target: HTMLElement) => void;
+  scope: SearchScope; onOpen: (hit: SearchHit, trigger: HTMLElement) => void;
 }) {
-  const latest = useQuery({ queryKey: ["searchStart", api.getServerUrl()], queryFn: () => api.listArticles(1, 5) });
-  return <div className="find-start">
+  const kind = scope === "all" ? "articles" : scope;
+  const { label, Icon } = scopes[kind];
+  const target = kind === "articles" ? "/history" : kind === "cards" ? "/knowledge" : "/reviews";
+  const latest = useQuery({
+    queryKey: kind === "cards" ? [...api.knowledgeQueryKeys.search("cards", "", 1, 5), "recent"]
+      : kind === "reviews" ? ["unifiedSearch", "reviews", "recent", api.getServerUrl()]
+      : ["searchStart", api.getServerUrl()],
+    queryFn: async ({ signal }) => {
+      if (kind === "cards") {
+        const result = await api.queryKnowledgeCards({ page: 1, page_size: 5, sort: "updated" }, { signal });
+        return searchHits([], result.cards, [], "");
+      }
+      if (kind === "reviews") {
+        const result = await api.queryReviews({ page: 1, page_size: 5 }, { signal });
+        return searchHits([], [], result.reviews, "");
+      }
+      const result = await api.listArticles(1, 5, { signal });
+      return searchHits(result.items, [], [], "");
+    },
+    staleTime,
+  });
+  return <div className="find-start" id="search-results" role="tabpanel" aria-label="最近搜索与内容">
     {!!recent.length && <section>
       <header><h2><History size={17} />最近搜索</h2><button onClick={() => remove([])}>清空</button></header>
       <div className="find-recent">{recent.map(term => <div key={term}>
@@ -433,13 +455,13 @@ function SearchStart({ recent, remove, run, openArticle }: {
       </div>)}</div>
     </section>}
     <section>
-      <header><h2><Clock3 size={17} />最近记录</h2><Link to="/history" search={{}}>查看全部 <ChevronRight size={14} /></Link></header>
+      <header><h2><Clock3 size={17} />最近{label}</h2><Link to={target} search={{}}>查看全部 <ChevronRight size={14} /></Link></header>
       {latest.isError ? <InlineError message={api.getErrorMessage(latest.error)} onRetry={() => void latest.refetch()} /> :
-        latest.isPending ? <LoadingState label="正在读取记录…" rows={3} /> :
-        latest.data.items.length ? latest.data.items.map(a =>
-          <button key={a.id} className="find-latest" onClick={e => openArticle(a, e.currentTarget)}>
-            <FileText size={16} /><span>{a.title || "无标题"}</span><time>{a.date}</time>
-          </button>) : <p>输入关键词，查找记录、知识或复盘。</p>}
+        latest.isPending ? <LoadingState label={`正在读取${label}…`} rows={3} /> :
+        latest.data.length ? latest.data.map(hit =>
+          <button key={hit.key} className="find-latest" onClick={e => onOpen(hit, e.currentTarget)}>
+            <Icon size={16} /><span>{hit.title || "无标题"}</span><time dateTime={hit.date}>{hit.date.slice(0, 10)}</time>
+          </button>) : <p>暂无{label}，可以切换范围查找其他内容。</p>}
     </section>
   </div>;
 }

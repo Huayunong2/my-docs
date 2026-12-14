@@ -3,7 +3,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { CalendarDays, ExternalLink, X } from "lucide-react";
 import type { Review } from "../lib/api";
 import { reviewBodyContent } from "../lib/reviewContent";
-import MarkdownContent from "./MarkdownContent";
+import DeferredMarkdown from "./workspace/DeferredMarkdown";
 import SourceExcerptMatch from "./SourceExcerptMatch";
 
 /**
@@ -16,12 +16,14 @@ export default function ReviewSourceDetail({
   onClose,
   onOpenReview,
   returnFocusRef,
+  returnLabel = "返回知识条目",
 }: {
   review: Review;
   highlight?: string;
   onClose: () => void;
   onOpenReview?: () => void;
   returnFocusRef?: RefObject<HTMLElement | null>;
+  returnLabel?: string;
 }) {
   const kindLabel = review.kind === "weekly" ? "周复盘" : "月复盘";
   const content = reviewBodyContent(review.kind, review.title, review.content);
@@ -40,7 +42,7 @@ export default function ReviewSourceDetail({
           onCloseAutoFocus={(event) => {
             if (!returnFocusRef?.current) return;
             event.preventDefault();
-            returnFocusRef.current.focus();
+            returnFocusRef.current.focus({ preventScroll: true });
           }}
           className="ui-modal-surface fixed inset-x-3 bottom-3 z-50 flex w-[calc(100%-1.5rem)] max-h-[min(92dvh,860px)] max-w-3xl flex-col overflow-hidden outline-hidden sm:left-1/2 sm:right-auto sm:top-1/2 sm:bottom-auto sm:w-[calc(100%-1.5rem)] sm:-translate-x-1/2 sm:-translate-y-1/2"
         >
@@ -61,7 +63,7 @@ export default function ReviewSourceDetail({
                 只读来源 · v{review.version} · {review.model || "AI"}
               </Dialog.Description>
             </div>
-            <button type="button" onClick={onClose} className="ui-icon-button h-11 w-11 shrink-0 md:h-9 md:w-9" title="返回知识条目" aria-label="返回知识条目">
+            <button type="button" onClick={onClose} className="ui-icon-button h-11 w-11 shrink-0 md:h-9 md:w-9" title={returnLabel} aria-label={returnLabel}>
               <X size={16} />
             </button>
           </div>
@@ -69,7 +71,7 @@ export default function ReviewSourceDetail({
           <div className="flex-1 overflow-y-auto px-4 py-5 md:px-6">
             <div className="ui-reader">
               <SourceExcerptMatch source={content} excerpt={highlight} />
-              <MarkdownContent content={content} />
+              <DeferredMarkdown content={content} />
             </div>
           </div>
 
@@ -82,7 +84,7 @@ export default function ReviewSourceDetail({
                 </button>
               )}
               <button type="button" onClick={onClose} className="ui-button-primary min-h-11 md:min-h-0">
-                返回知识条目
+                {returnLabel}
               </button>
             </div>
           </div>

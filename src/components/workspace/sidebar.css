@@ -2,8 +2,8 @@
   width: 240px;
   min-width: 240px;
   padding: 22px 16px 16px;
-  background: color-mix(in srgb, var(--ui-sidebar-surface) 58%, var(--ui-surface));
-  transition: width 180ms ease, min-width 180ms ease, padding 180ms ease;
+  background: var(--ui-sidebar-surface);
+  border-inline-end: 1px solid var(--ui-border);
 }
 .sb-refined .shell-brand { min-height: 42px; padding: 0 3px 0 6px; margin-bottom: 22px; }
 .sb-refined .shell-brand strong { font-size: 17px; letter-spacing: -.025em; font-weight: 700; }
@@ -15,7 +15,7 @@
   border-radius: 12px;
   background: var(--ui-surface-raised);
   box-shadow: 0 2px 4px #17275d06;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--ui-text-muted);
   transition: border-color 140ms, box-shadow 140ms;
 }
@@ -28,26 +28,36 @@
   white-space: nowrap;
 }
 .sb-refined .shell-navigation { padding-top: 28px; }
-.sb-refined .shell-group-label { padding: 0 14px 7px; font-weight: 550; font-size: 11px; color: var(--ui-text-subtle); }
+.sb-refined .shell-group-label { padding: 0 14px 7px; font-weight: 550; font-size: 12px; letter-spacing: .04em; color: var(--ui-text-subtle); }
 .sb-refined .shell-nav-group { margin-top: 24px; }
 .sb-refined .shell-nav-link {
   min-height: 45px;
   padding: 8px 13px;
   gap: 13px;
   margin: 3px 0;
-  border-radius: 12px;
-  font-size: 14px;
+  border-radius: var(--ui-radius-control);
+  font-size: 15px;
   font-weight: 500;
   white-space: nowrap;
-  transition: background 150ms, color 150ms, box-shadow 150ms;
+  transition: background-color var(--ui-motion-fast), color var(--ui-motion-fast);
 }
 .sb-nav-icon { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; transition: transform 150ms ease; }
 .sb-refined .shell-nav-link:hover .sb-nav-icon { transform: translateY(-1px); }
 .sb-refined .shell-nav-link[aria-current="page"] {
-  background: var(--ui-accent-solid);
-  color: white;
-  font-weight: 600;
-  box-shadow: 0 4px 10px -4px color-mix(in srgb, var(--ui-accent-solid) 45%, transparent);
+  position: relative;
+  background: color-mix(in srgb, var(--color-accent) 13%, var(--ui-surface));
+  color: var(--ui-accent-text);
+  font-weight: 650;
+  box-shadow: none;
+}
+.sb-refined .shell-nav-link[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  height: 20px;
+  width: 3px;
+  background: currentColor;
+  border-radius: 4px;
 }
 .sb-nav-shortcut { opacity: 0; font: 11px var(--font-sans); white-space: nowrap; transition: opacity 140ms; }
 .sb-refined .shell-nav-link:is(:hover, :focus-visible) .sb-nav-shortcut { opacity: .87; }
@@ -61,11 +71,11 @@
   font-weight: 650;
   border-radius: 8px;
 }
-.sb-refined [aria-current="page"] .shell-badge { background: #ffffff35; color: white; }
+.sb-refined [aria-current="page"] .shell-badge { background: var(--ui-surface); color: var(--ui-accent-text); }
 .sb-refined .shell-footer { margin-top: 14px; padding-top: 9px; }
 .sb-refined .shell-footer .shell-nav-link { min-height: 40px; }
 .sb-refined :is(a, button):focus-visible { outline: 2px solid var(--ui-focus); outline-offset: -2px; }
-.sb-refined .shell-nav-link[aria-current="page"]:focus-visible { outline: 2px solid white; outline-offset: -4px; }
+
 
 .sb-refined .shell-theme-options {
   border: 1px solid var(--ui-border);
@@ -161,7 +171,13 @@
   .sb-refined .shell-footer { margin-top: 6px; padding-top: 4px; }
 }
 @media (max-width: 767px) {
-  .app-shell .shell-mobile-nav .shell-mobile-link { gap: 3px; font-size: 11px; background: transparent; }
+  .app-shell .shell-mobile-nav { border-top:1px solid var(--ui-border); box-shadow:var(--ui-shadow-mobile-nav); }
+  .app-shell .shell-mobile-nav .shell-mobile-link { gap: 2px; font-size: 12px; background: transparent; }
+  .app-shell .shell-mobile-nav .shell-mobile-link:is([aria-current="page"], [data-active="true"]) {
+    color: var(--ui-accent-text);
+    font-weight: 650;
+    background: transparent;
+  }
   .app-shell .shell-mobile-link .sb-nav-icon {
     height: 30px;
     width: min(54px, 95%);
@@ -173,6 +189,8 @@
     color: var(--ui-accent-text);
   }
   .shell-mobile-nav .shell-mobile-link .shell-badge { right: auto; left: calc(50% + 6px); top: -2px; }
+  .shell-more-dialog :is(.mobile-tools, nav) :is(a, button) { min-height:48px; }
+  .shell-more-dialog [aria-current="page"] { color:var(--ui-accent-text); background:var(--ui-surface-selected); border-radius:var(--ui-radius-control); }
   .shell-more-dialog .shell-theme-options { padding-top: 12px; margin-top: 8px; }
   .shell-more-dialog .shell-theme-options button { border-radius: 12px; }
 }

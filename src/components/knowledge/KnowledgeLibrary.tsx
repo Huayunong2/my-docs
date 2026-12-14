@@ -7,9 +7,8 @@ import { Input } from "../ui/reading-surface";
 import { SpaceIcon } from "./SpaceIcon";
 import { getServerUrl } from "../../lib/api";
 import { useReadingScroll } from "../../lib/useReadingScroll";
-import { useWideLayout } from "../../lib/useWideLayout";
-import ResponsiveSplit, { preloadSplit } from "../workspace/ResponsiveSplit";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import ResponsiveSplit from "../workspace/ResponsiveSplit";
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Link } from "@tanstack/react-router";
 import {
   ArrowUpRight,
@@ -33,6 +32,7 @@ import {
 } from "lucide-react";
 import type {
   KnowledgeCard,
+  KnowledgeCardQuality,
   KnowledgeCardStatus,
   KnowledgeSummary,
   KnowledgeCardLabel,
@@ -65,7 +65,6 @@ import {
 } from "../ui/select";
 import { Tabs, TabsList, TabsTrigger } from "../ui/tabs";
 
-preloadSplit();
 
 export interface LibraryFilter {
   label: string;
@@ -74,6 +73,9 @@ export interface LibraryFilter {
 interface Props {
   actions: ReactNode;
   counts: KnowledgeSummary | null;
+  qualityOptions: Array<[KnowledgeCardQuality, string, string]>;
+  onQuality: (quality: KnowledgeCardQuality | "") => void;
+  spacesReady: boolean;
   lastRead?: KnowledgeCardLabel;
   cards: KnowledgeCard[];
   spaces: KnowledgeProject[];
@@ -93,7 +95,6 @@ interface Props {
   page: number;
   pageCount: number;
   detailVisible: boolean;
-  editing: boolean;
   focused: boolean;
   detail: ReactNode;
   batchBar: ReactNode;
@@ -118,9 +119,12 @@ interface Props {
   onOpen: (card: KnowledgeCardLabel | KnowledgeCard) => void;
   onCardStatus: (card: KnowledgeCard) => void;
   onDelete: (card: KnowledgeCard) => void;
+  wide: boolean;
+  split: boolean;
+  onPageIntent: (page: number) => void;
   onPage: (page: number) => void;
   onNew: () => void;
-  onManageSpaces: () => void;
+  onManageSpaces: (trigger: RefObject<HTMLButtonElement | null>) => void;
   cardSearch: Record<string, unknown>;
   busy: boolean;
 }
@@ -148,11 +152,11 @@ const sortLabels = {
 } as const;
 
 export default function KnowledgeLibrary(p: Props) {
-  const wide = useWideLayout();
+  const { wide, split } = p;
   const mobile = useMobileLayout();
-  const split = wide && p.detailVisible && !p.focused && !p.editing;
   const [managing, setManaging] = useState(false);
   const selecting = managing || p.selectedIds.length > 0;
+  const spaceTrigger = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const composing = useRef(false);
   const selectAllRef = useRef<HTMLInputElement>(null);
@@ -187,15 +191,11 @@ export default function KnowledgeLibrary(p: Props) {
   const [showAllSpaces, setShowAllSpaces] = useState(false);
   const [finderOpen, setFinderOpen] = useState(false);
   const [spaceQuery, setSpaceQuery] = useState("");
-  const visibleSpaces = useMemo(
-    () =>
-      p.spaces.filter((space) =>
-        space.name
-          .toLocaleLowerCase()
-          .includes(spaceQuery.trim().toLocaleLowerCase()),
-      ),
-    [p.spaces, spaceQuery],
-  );
+  const visibleSpaces = useMemo(() => {
+    const word = spaceQuery.trim().toLocaleLowerCase();
+    return word ? p.spaces.filter(space => space.name.toLocaleLowerCase().includes(word)) : p.spaces;
+  }, [p.spaces, spaceQuery]);
+  const largestSpace = useMemo(() => p.spaces.reduce((max, item) => Math.max(max, item.count), 1), [p.spaces]);
   const allSelected =
     p.cards.length > 0 &&
     p.cards.every((card) => p.selectedIds.includes(card.id));
@@ -238,13 +238,14 @@ export default function KnowledgeLibrary(p: Props) {
   const resultTitle = p.cardSearch.q ? "搜索结果" : p.project ||
     (p.status === "all" ? "全部知识" : cardStatusLabels[p.status] + "知识");
   const search = typeof p.cardSearch.q === "string" ? p.cardSearch.q : "";
+  const previews = useMemo(() => p.cards.map(card => knowledgePreview(card, search)), [p.cards, search]);
   const scoped = Boolean(search || p.tag || p.cardSearch.type || p.cardSearch.usage || p.cardSearch.quality);
   const header = (
     <header className="kl-page-header">
       {!split && <h1 className="kl-page-title">
         {wide ? "知识库" : (
             <Popover open={finderOpen} onOpenChange={open => { setFinderOpen(open); setSpaceQuery(""); }}>
-              <PopoverTrigger className="kl-browse-spaces" aria-label="切换知识空间">
+              <PopoverTrigger ref={spaceTrigger} className="kl-browse-spaces" aria-label="切换知识空间">
                 <span>{p.project || "知识库"}</span><ChevronDown size={18}/>
               </PopoverTrigger>
               <PopoverContent align="end" className="kl-finder" aria-label="选择知识空间">
@@ -262,7 +263,7 @@ export default function KnowledgeLibrary(p: Props) {
                   </Button>
                 ))}
                 {!visibleSpaces.length && <p className="kl-muted-note px-2">没有匹配的空间</p>}
-                <Button variant="ghost" onClick={() => { setFinderOpen(false); p.onManageSpaces(); }}>
+                <Button variant="ghost" onClick={() => { setFinderOpen(false); p.onManageSpaces(spaceTrigger); }}>
                   <FolderCog size={16}/>管理空间
                 </Button>
               </PopoverContent>
@@ -328,13 +329,15 @@ export default function KnowledgeLibrary(p: Props) {
     </button>
   );
 
-  const rail = (
+  const groups = p.qualityOptions.filter(([value]) => (p.counts?.[value] ?? 0) > 0 || p.cardSearch.quality === value);
+  const rail = !p.detailVisible && wide && (
     <aside className="kl-index" aria-label="知识导航">
       {resume}
       <section>
         <div className="kl-index-title">
           <h2>知识空间</h2>
-          <IconButton variant="ghost" label="管理空间" onClick={p.onManageSpaces}><FolderCog size={17}/></IconButton>
+          <Button ref={spaceTrigger} size="icon" variant="ghost" aria-label="管理空间" title="管理空间"
+            onClick={() => p.onManageSpaces(spaceTrigger)}><FolderCog size={17}/></Button>
         </div>
         {p.spaces.length > 6 && (
           <label className="kl-space-search">
@@ -349,7 +352,11 @@ export default function KnowledgeLibrary(p: Props) {
               title={space.description || space.name}
               onClick={() => p.onProject(p.project === space.name ? "" : space.name)}>
               <span className="kl-space-icon"><SpaceIcon {...space} size={17}/></span>
-              <span className="truncate">{space.name}</span><small>{space.count}</small>
+              <span className="truncate">{space.name}</span>
+              <span className="kl-space-meter" aria-hidden="true">
+                <span style={{ width: (space.count / largestSpace) * 100 + "%" }}/>
+              </span>
+              <small>{space.count}</small>
             </button>
           ))}
         </div>
@@ -358,7 +365,7 @@ export default function KnowledgeLibrary(p: Props) {
             {showAllSpaces ? "收起" : `全部 ${p.spaces.length} 个空间`} <ChevronDown size={15}/>
           </Button>
         )}
-        {!p.spaces.length && <Button onClick={p.onManageSpaces}>创建知识空间</Button>}
+        {p.spacesReady && !p.spaces.length && <Button onClick={() => p.onManageSpaces(spaceTrigger)}>创建知识空间</Button>}
         {p.spaces.length > 0 && !visibleSpaces.length && <p className="kl-muted-note">没有匹配的空间</p>}
       </section>
       {p.tags.length > 0 && <section>
@@ -367,13 +374,25 @@ export default function KnowledgeLibrary(p: Props) {
           <button onClick={p.onFilters}>全部 <ChevronRight size={14}/></button>
         </div>
         <div className="kl-index-tags">
-          {p.tags.slice(0, 10).map(({tag}) => (
-            <button key={tag} aria-pressed={p.tag === tag} onClick={() => p.onTag(p.tag === tag ? "" : tag)}>
+          {p.tags.slice(0, 10).map(({tag, count}) => (
+            <button key={tag} title={tag + " · " + count + " 项"} aria-pressed={p.tag === tag} onClick={() => p.onTag(p.tag === tag ? "" : tag)}>
               <Hash size={12}/><span className="truncate">{tag}</span>
             </button>
           ))}
         </div>
       </section>}
+      {p.counts && groups.length > 0 && (
+        <section className="kl-quality">
+          <div className="kl-index-title"><h2>整理知识</h2><small>{p.project ? "当前空间" : "全库"}</small></div>
+          {groups.map(([value, label, hint]) => (
+            <Button key={value} variant="ghost" className="kl-quality-row"
+              aria-pressed={p.cardSearch.quality === value} title={hint}
+              onClick={() => p.onQuality(p.cardSearch.quality === value ? "" : value)}>
+              <span>{label}</span><strong>{p.counts?.[value]}</strong><ChevronRight size={15}/>
+            </Button>
+          ))}
+        </section>
+      )}
     </aside>
   );
 
@@ -385,7 +404,7 @@ export default function KnowledgeLibrary(p: Props) {
     </Button>
   );
 
-  const library = (
+  const library = (!p.detailVisible || split) && (
     <section className="kl-library" data-managing={selecting} aria-label="知识浏览">
       <div className="kl-library-top">
         {split && header}
@@ -401,7 +420,7 @@ export default function KnowledgeLibrary(p: Props) {
             <Tabs value={p.status} onValueChange={(value) => p.onStatus(value as Props["status"])} className="kl-status-tabs">
               <TabsList aria-label="知识状态">
                 {statuses.map((status) => (
-                  <TabsTrigger key={status} value={status}>
+                  <TabsTrigger key={status} value={status} aria-controls="knowledge-results">
                     {status === "all" ? "全部" : cardStatusLabels[status]}
                     {p.counts && !p.loading && !p.error && !scoped && (!mobile || status === "draft") && (
                       <small aria-hidden="true">{status === "all" ? p.counts.total : p.counts[status]}</small>
@@ -494,6 +513,9 @@ export default function KnowledgeLibrary(p: Props) {
       <div
         ref={scroll.attach} onScroll={scroll.onScroll}
         className="kl-library-scroll"
+        id="knowledge-results"
+        role="tabpanel"
+        aria-label="知识条目列表"
         aria-busy={p.loading}
       >
         {p.spaceOverview}
@@ -538,7 +560,7 @@ export default function KnowledgeLibrary(p: Props) {
             data-layout={split ? "compact" : p.density}
             data-loading={p.loading}
           >
-            {p.cards.map((card) => (
+            {p.cards.map((card, index) => (
               <article
                 className="kl-card"
                 key={card.id}
@@ -610,7 +632,7 @@ export default function KnowledgeLibrary(p: Props) {
                   </div>
                   <h3><Highlight text={card.title} query={search}/></h3>
                   <p className="kl-card-preview">
-                    <Highlight text={knowledgePreview(card, search) || "暂无正文"} query={search}/>
+                    <Highlight text={previews[index] || "暂无正文"} query={search}/>
                   </p>
                   <div className="kl-card-meta">
                     <span className="kl-card-space" title={card.projects?.join("、")}>
@@ -670,24 +692,26 @@ export default function KnowledgeLibrary(p: Props) {
         )}
       </div>
       {p.total>0&&p.pageCount>1&&<footer className="kl-pagination">
-        <span>{`第 ${p.page} / ${p.pageCount} 页`}</span>
+        <span aria-live="polite">{`第 ${p.page} / ${p.pageCount} 页`}</span>
         <div>
-          <button
-            className="kl-icon"
+          <Button variant="ghost" size="small"
             aria-label="上一页"
             disabled={p.page <= 1 || p.loading}
+            onPointerEnter={() => p.onPageIntent(p.page - 1)}
+            onFocus={() => p.onPageIntent(p.page - 1)}
             onClick={() => p.onPage(p.page - 1)}
           >
-            <ChevronLeft size={17} />
-          </button>
-          <button
-            className="kl-icon"
+            <ChevronLeft size={17} />{!split && !mobile && "上一页"}
+          </Button>
+          <Button variant="ghost" size="small"
             aria-label="下一页"
             disabled={p.page >= p.pageCount || p.loading}
+            onPointerEnter={() => p.onPageIntent(p.page + 1)}
+            onFocus={() => p.onPageIntent(p.page + 1)}
             onClick={() => p.onPage(p.page + 1)}
           >
-            <ChevronRight size={17} />
-          </button>
+            {!split && !mobile && "下一页"}<ChevronRight size={17} />
+          </Button>
         </div>
       </footer>}
     </section>
@@ -701,8 +725,8 @@ export default function KnowledgeLibrary(p: Props) {
       data-split={split} data-rail={wide && !p.detailVisible}
     >
       {!p.detailVisible && header}
-      {!p.detailVisible && wide && rail}
-      {split ? <ResponsiveSplit workspace="knowledge" first={library} second={p.detail}/> : <>{library}{p.detailVisible && p.detail}</>}
+      {rail}
+      {split ? <ResponsiveSplit workspace="knowledge" first={library} second={p.detail}/> : p.detailVisible ? p.detail : library}
 
     </div>
   );

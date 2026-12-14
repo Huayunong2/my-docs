@@ -22,6 +22,7 @@ function toUserMessage(status: number, text: string): string {
   if (status === 0) return "无法连接服务器，请检查服务器地址、网络或服务状态。";
   if (status === 401) return "访问令牌无效或未填写，请在设置页重新保存令牌。";
   if (status === 403) return "当前来源未被服务器允许访问，请检查服务端 CORS 配置。";
+  if (status === 409 && text === "conflict") return "记录已变化，请先核对最新内容。";
   if (status === 404) return "请求的内容不存在。";
   if (status === 502 && text) return text;
   if (status >= 500) return `服务器内部错误：${text || status}`;
@@ -216,6 +217,7 @@ export function getLocalAiAccessUrl(): string {
 // ── Articles ────────────────────────────────────────
 
 export interface Article {
+  revision?: string; agent?: string | null;
   id: string; date: string; title: string; content: string;
   mood: string; tags: string[]; spaces?: string[]; word_count: number; created_at: string; updated_at: string;
 }
@@ -252,11 +254,11 @@ function mapArticle<T extends Article | ArticleSummary>(value: T): T {
   return { ...value, tags: readTagList(value.tags), spaces: readStringList(value.spaces) };
 }
 
-export function createArticle(payload: { date: string; title: string; content: string; mood: string; tags?: string[]; spaces?: string[] }) {
+export function createArticle(payload: { expected_revision?: string; date: string; title: string; content: string; mood: string; tags?: string[]; spaces?: string[] }) {
   return httpRequest<Article>("/articles", { method: "POST", body: JSON.stringify(payload) }).then(mapArticle);
 }
 
-export function updateArticle(id: string, payload: { title: string; content: string; mood: string; tags?: string[]; spaces?: string[] }) {
+export function updateArticle(id: string, payload: { expected_revision?: string; title: string; content: string; mood: string; tags?: string[]; spaces?: string[] }) {
   return httpRequest<Article>(`/articles/${id}`, { method: "PUT", body: JSON.stringify(payload) }).then(mapArticle);
 }
 
@@ -284,12 +286,17 @@ export function getArticle(id: string, options?: ReadRequestOptions) {
   return httpRequest<Article>(`/articles/${id}`, options).then(mapArticle);
 }
 
-export function getTodayArticle(date: string) {
-  return httpRequest<Article | null>(`/articles/today?date=${encodeURIComponent(date)}`).then((article) => article ? mapArticle(article) : null);
+export function checkArticleRevision(date:string, known:string, signal:AbortSignal) {
+  return httpRequest<Article | null | undefined>("/articles/today?" + new URLSearchParams({date,known}), {signal})
+    .then(article => article ? mapArticle(article) : article);
 }
 
-export function listArticles(page: number, pageSize: number) {
-  return httpRequest<ArticleListResponse | ArticleSummary[]>(`/articles?page=${page}&page_size=${pageSize}&include_meta=true`).then((response) => {
+export function getTodayArticle(date: string, options?: ReadRequestOptions) {
+  return httpRequest<Article | null>(`/articles/today?date=${encodeURIComponent(date)}`, options).then((article) => article ? mapArticle(article) : null);
+}
+
+export function listArticles(page: number, pageSize: number, options?: ReadRequestOptions) {
+  return httpRequest<ArticleListResponse | ArticleSummary[]>(`/articles?page=${page}&page_size=${pageSize}&include_meta=true`, options).then((response) => {
     // Older self-hosted servers returned a bare array. Keep the client readable
     // during a rolling upgrade; the new server supplies an authoritative end state.
     const items = Array.isArray(response) ? response : response.items;
@@ -303,8 +310,8 @@ export function listArticles(page: number, pageSize: number) {
   });
 }
 
-export function listArticleTrash(page = 1, pageSize = 20) {
-  return httpRequest<ArticleListResponse>(`/articles/trash?page=${page}&page_size=${pageSize}`).then((response) => ({
+export function listArticleTrash(page = 1, pageSize = 20, options?: ReadRequestOptions) {
+  return httpRequest<ArticleListResponse>(`/articles/trash?page=${page}&page_size=${pageSize}`, options).then((response) => ({
     ...response,
     items: response.items.map(mapArticle),
   }));
@@ -540,10 +547,13 @@ export const knowledgeQueryKeys = {
   projects: ["knowledgeProjects"] as const,
   spaces: ["knowledgeProjects"] as const,
   reviewItems: (cardId: string) => ["knowledgeReviewItems", cardId] as const,
-  search: (scope: "articles" | "cards", query: string, page = 1, pageSize = 24) => ["knowledgeSearch", scope, { query, page, pageSize }] as const,
+  search: (scope: "articles" | "cards", query: string, page = 1, pageSize = 24) => scope === "cards"
+    ? ["knowledgeCards", "search", { query, page, pageSize }] as const
+    : ["knowledgeSearch", "articles", { query, page, pageSize }] as const,
 };
 
 export const reviewQueryKeys = {
+  due: ["reviewDuePreview"] as const,
   settings: ["reviewSettings"] as const,
   preview: (cardId: string) => ["reviewPreview", cardId] as const,
 };
@@ -554,7 +564,7 @@ function mapKnowledgeCard(card: KnowledgeCard): KnowledgeCard {
     tags: readTagList(card.tags),
     projects: readStringList(card.projects),
     related_ids: readStringList(card.related_ids),
-    declared_related_ids: readStringList(card.declared_related_ids),
+    declared_related_ids: readStringList(card.declared_related_ids ?? card.related_ids),
   };
 }
 
@@ -913,8 +923,8 @@ export interface ReviewHistoryEntry {
   review_item_source_version: number;
 }
 
-export function getReviewStats() {
-  return httpRequest<ReviewStatsResponse>("/review/stats");
+export function getReviewStats(options?: ReadRequestOptions) {
+  return httpRequest<ReviewStatsResponse>("/review/stats", options);
 }
 
 export interface ReviewStatsSnapshot {
@@ -922,8 +932,8 @@ export interface ReviewStatsSnapshot {
   heatmap: DailyReviewCount[];
 }
 
-export function getReviewStatsSnapshot(days = 365) {
-  return httpRequest<ReviewStatsSnapshot>(`/review/stats/snapshot?days=${days}`);
+export function getReviewStatsSnapshot(days = 365, options?: ReadRequestOptions) {
+  return httpRequest<ReviewStatsSnapshot>(`/review/stats/snapshot?days=${days}`, options);
 }
 
 export function getReviewSettings() {
@@ -941,13 +951,13 @@ export function getReviewHistory(cardId: string) {
   return httpRequest<ReviewHistoryEntry[]>(`/review/history/${encodeURIComponent(cardId)}`);
 }
 
-export function getReviewHeatmap(days = 365) {
-  return httpRequest<DailyReviewCount[]>(`/review/heatmap?days=${days}`);
+export function getReviewHeatmap(days = 365, options?: ReadRequestOptions) {
+  return httpRequest<DailyReviewCount[]>(`/review/heatmap?days=${days}`, options);
 }
 
-export function getDueReviewCards(limit?: number) {
+export function getDueReviewCards(limit?: number, options?: ReadRequestOptions) {
   const query = typeof limit === "number" ? `?limit=${limit}` : "";
-  return httpRequest<DueReviewResponse>(`/review/due${query}`).then((res) => ({
+  return httpRequest<DueReviewResponse>(`/review/due${query}`, options).then((res) => ({
     ...res,
     cards: res.cards.map(mapReviewCard),
   }));
@@ -975,12 +985,12 @@ export function touchKnowledgeCard(id: string) {
 
 export interface ArchiveMonth { year: number; month: number; }
 
-export function getArchiveMonths() {
-  return httpRequest<ArchiveMonth[]>("/archive/months");
+export function getArchiveMonths(options?: ReadRequestOptions) {
+  return httpRequest<ArchiveMonth[]>("/archive/months", options);
 }
 
-export function getArticlesByMonth(year: number, month: number) {
-  return httpRequest<ArticleSummary[]>(`/archive/${year}/${month}`).then((items) => items.map(mapArticle));
+export function getArticlesByMonth(year: number, month: number, options?: ReadRequestOptions) {
+  return httpRequest<ArticleSummary[]>(`/archive/${year}/${month}`, options).then((items) => items.map(mapArticle));
 }
 
 // ── Stats ───────────────────────────────────────────
@@ -1026,16 +1036,16 @@ export interface WeekReview {
   top_terms: { term: string; count: number }[];
 }
 
-export function getStatsOverview(from: string, to: string) {
-  return httpRequest<StatsOverview>(`/stats/overview?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
+export function getStatsOverview(from: string, to: string, options?: ReadRequestOptions) {
+  return httpRequest<StatsOverview>(`/stats/overview?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`, options);
 }
 
-export function getMonthStats(year: number, month: number) {
-  return httpRequest<MonthDayStats[]>(`/stats/month?year=${year}&month=${month}`);
+export function getMonthStats(year: number, month: number, options?: ReadRequestOptions) {
+  return httpRequest<MonthDayStats[]>(`/stats/month?year=${year}&month=${month}`, options);
 }
 
-export function getWeekReview(date: string) {
-  return httpRequest<WeekReview>(`/stats/week?date=${encodeURIComponent(date)}`).then((review) => ({
+export function getWeekReview(date: string, options?: ReadRequestOptions) {
+  return httpRequest<WeekReview>(`/stats/week?date=${encodeURIComponent(date)}`, options).then((review) => ({
     ...review,
     longest_article: review.longest_article ? mapArticle(review.longest_article) : null,
   }));
@@ -1082,9 +1092,10 @@ function mapReview(review: Review): Review {
   };
 }
 
-export function listReviews(kind: ReviewKind, periodStart: string, periodEnd: string) {
+export function listReviews(kind: ReviewKind, periodStart: string, periodEnd: string, options?: ReadRequestOptions) {
   return httpRequest<Review[]>(
-    `/reviews?kind=${encodeURIComponent(kind)}&period_start=${encodeURIComponent(periodStart)}&period_end=${encodeURIComponent(periodEnd)}`
+    `/reviews?kind=${encodeURIComponent(kind)}&period_start=${encodeURIComponent(periodStart)}&period_end=${encodeURIComponent(periodEnd)}`,
+    options,
   ).then((items) => items.map(mapReview));
 }
 
@@ -1118,8 +1129,8 @@ export function queryReviews(filters: {
   });
 }
 
-export function getReview(id: string) {
-  return httpRequest<Review>(`/reviews/${encodeURIComponent(id)}`).then(mapReview);
+export function getReview(id: string, options?: ReadRequestOptions) {
+  return httpRequest<Review>(`/reviews/${encodeURIComponent(id)}`, options).then(mapReview);
 }
 
 export async function generateReview(payload: { kind: ReviewKind; date: string; force?:boolean }) {
@@ -1163,8 +1174,8 @@ export interface UpdateAiConfigPayload {
   min_interval_ms: number;
 }
 
-export function getAiConfig() {
-  return httpRequest<AiConfig>("/ai/config");
+export function getAiConfig(options?: ReadRequestOptions) {
+  return httpRequest<AiConfig>("/ai/config", options);
 }
 
 export function updateAiConfig(payload: UpdateAiConfigPayload) {
@@ -1195,8 +1206,8 @@ export interface AiRoutingConfig {
   fallback_profile: string;
 }
 
-export function getAiRouting() {
-  return httpRequest<AiRoutingConfig>("/ai/routing");
+export function getAiRouting(options?: ReadRequestOptions) {
+  return httpRequest<AiRoutingConfig>("/ai/routing", options);
 }
 
 export function updateAiRouting(payload: AiRoutingConfig) {
@@ -1420,7 +1431,9 @@ export async function summarizeWithAI(payload: { content: string; date?:string; 
 export interface KnowledgeSource { article_id: string; review_id: string; date: string; excerpt: string }
 export interface ReuseEvent { id: string; card_id: string; title: string; used_at: string; project: string; problem: string }
 export interface ReusePage { events: ReuseEvent[]; total: number; page: number; has_more: boolean; from: string; to: string }
-export function getKnowledgeSources(id: string) { return httpRequest<KnowledgeSource[]>(`/knowledge-cards/${encodeURIComponent(id)}/sources`); }
+export function getKnowledgeSources(id: string, options?: ReadRequestOptions) {
+  return httpRequest<KnowledgeSource[]>(`/knowledge-cards/${encodeURIComponent(id)}/sources`, options);
+}
 export function similarKnowledge(card: {title:string;content:string}, signal?: AbortSignal) { return httpRequest<{card:KnowledgeCard;reason:string}[]>("/knowledge-cards/similar", {method:"POST",body:JSON.stringify(card),signal}); }
 export function organizeKnowledge(payload: {request_id:string;target_id?:string;expected_updated_at?:string;card:KnowledgeCardImportInput & {status?:KnowledgeCardStatus;related_ids?:string[]};sources?:KnowledgeSource[];source_job_id?:string}) {return httpRequest<KnowledgeCard>("/knowledge-cards/organize",{method:"POST",body:JSON.stringify(payload)}).then(mapKnowledgeCard);}
 export function recordKnowledgeReuse(id:string,request_id:string){return httpRequest<ReuseEvent>(`/knowledge-cards/${encodeURIComponent(id)}/reuse`,{method:"POST",body:JSON.stringify({request_id})});}
@@ -1431,8 +1444,12 @@ export function getArticleTagSuggestions(options?:ReadRequestOptions){return htt
 export interface AiTaskView {id:string;task:AiTaskId;source_name?:string;date?:string;created_at_unix?:number;status:string;progress_percent:number;result: any | null;error:string|null;analysis_job_id:string|null;usage:{prompt_tokens:number;completion_tokens:number;total_tokens:number}|null;usage_complete:boolean;estimated_cost_cny:number|null;}
 export interface AiTaskRequest {task:AiTaskId;content?:string;source_name?:string;date?:string;max_cards?:number;force?:boolean;}
 export function createAiTask(p:AiTaskRequest){return httpRequest<AiTaskView>("/ai/tasks",{method:"POST",body:JSON.stringify({...p,source_name:p.source_name?Array.from(p.source_name).slice(0,120).join(""):undefined})}).then(task=>{rememberAiTask(task.id);return task;});}
-export function getAiTask(id:string,summary=false){return httpRequest<AiTaskView>(`/ai/tasks/${encodeURIComponent(id)}${summary?"?summary=true":""}`);}
-export function listAiTasks(){return httpRequest<AiTaskView[]>("/ai/tasks");}
+export function getAiTask(id: string, summary = false, options?: ReadRequestOptions) {
+  return httpRequest<AiTaskView>(`/ai/tasks/${encodeURIComponent(id)}${summary ? "?summary=true" : ""}`, options);
+}
+export function listAiTasks(options?: ReadRequestOptions) {
+  return httpRequest<AiTaskView[]>("/ai/tasks", options);
+}
 export function retryAiTask(id:string){return httpRequest<AiTaskView>(`/ai/tasks/${encodeURIComponent(id)}/retry`,{method:"POST",body:"{}"});}
 export function cancelAiTask(id:string){return httpRequest<AiTaskView>(`/ai/tasks/${encodeURIComponent(id)}`,{method:"DELETE"});}
 function aiTaskSessionKey(){return "daily-summary-ai-tasks:"+encodeURIComponent(getServerUrl());}
@@ -1461,4 +1478,39 @@ export async function saveKnowledgeCandidateDrafts(candidates:(KnowledgeCardImpo
   try{for(const candidate of candidates){const request_id=await knowledgeCandidateRequestId(candidate.candidate_key?`${candidate.candidate_key}:draft:new`:undefined);cards.push(await organizeKnowledge({request_id,card:{...candidate,status:"draft"}}));}}
   catch(error){throw new Error(`${cards.length?`已保存 ${cards.length} 个草稿，可重试剩余操作。`:""}${getErrorMessage(error)}`);}
   return {cards,imported:cards.length,skipped:0};
+}
+export type AgentPermission = "read" | "write" | "replace" | "review" | "export" | "import";
+export interface AgentAccess { name: string; permissions: AgentPermission[] }
+export interface AgentClient extends AgentAccess { id: string; used_at: string | null; created_at: string }
+export interface AgentJob {
+  id: string; direction: "export" | "import"; updated_at: number; state: string;
+  summary: { error?: string; bytes?: number; sha256?: string; target_empty?: boolean; legacy?: boolean;
+    source?: Record<string, number>; report?: { snapshotName: string } };
+}
+export interface AgentDashboard {
+  instance: string; clients: AgentClient[]; jobs: AgentJob[];
+  events: { at: string; client: string; action: string; outcome: string }[];
+}
+export function getMcpEndpoint() {
+  return new URL(getBaseUrl() + "/mcp", window.location.href).href;
+}
+export function getAgentDashboard(options?: ReadRequestOptions) {
+  return httpRequest<AgentDashboard>("/agent/connections", options);
+}
+export function saveAgent(access: AgentAccess, id?: string, rotate = false) {
+  return httpRequest<{id: string; token: string | null}>(id ? "/agent/connections/" + encodeURIComponent(id) : "/agent/connections",
+    { method: id ? "PUT" : "POST", body: JSON.stringify({ ...access, rotate }) });
+}
+export function revokeAgent(id: string) {
+  return httpRequest<void>("/agent/connections/" + encodeURIComponent(id), { method: "DELETE" });
+}
+export interface ArticleVersion { id: string; date: string; title: string; word_count: number; reason: string; saved_at: string }
+export function listArticleVersions(options?: ReadRequestOptions) {
+  return httpRequest<ArticleVersion[]>("/agent/versions", options);
+}
+export function getArticleVersion(id: string, options?: ReadRequestOptions) {
+  return httpRequest<{original:Article; current:Article | null}>("/agent/versions/" + encodeURIComponent(id),options);
+}
+export function restoreArticleVersion(id: string, expected_revision: string) {
+  return httpRequest<Article>("/agent/versions/" + encodeURIComponent(id), { method:"POST", body:JSON.stringify({expected_revision}) });
 }

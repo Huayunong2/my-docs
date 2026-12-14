@@ -3,7 +3,7 @@
   --rc-gap: clamp(22px, 2.6vw, 40px);
   --rc-line: 1px solid var(--ui-border);
   background: var(--ui-surface);
-  padding: 26px var(--rc-gap) 40px;
+  padding: var(--workspace-top) var(--workspace-gutter) 40px;
   container: archive / inline-size;
   font-variant-numeric: tabular-nums;
 }
@@ -14,7 +14,7 @@
   align-items: center;
   gap: 9px;
 }
-.rc-heading h1 { margin-right: auto; font-size: 27px; letter-spacing: -.03em; font-weight: 700; }
+.rc-heading h1 { margin-right: auto; font-size: var(--workspace-title); letter-spacing: -.03em; font-weight: 700; }
 .rc-heading .rc-search {
   width: min(36%, 340px);
   padding-inline: 13px 4px;
@@ -41,10 +41,12 @@
 .rc-heading .rc-search button { min-height: 36px; width: 36px; height: 36px; }
 .rc-search:focus-within { outline: 2px solid var(--ui-focus); }
 .rc-toolbar { justify-content: space-between; margin-top: 16px; border-bottom: var(--rc-line); }
-.recap .rc-toolbar [role="tablist"] { background: transparent; border: 0; gap: 24px; padding: 0; box-shadow: none; }
+.recap .rc-toolbar [role="tablist"] { min-height: 44px; background: transparent; border: 0; gap: 24px; padding: 0; box-shadow: none; }
 .recap .rc-toolbar [role="tab"] {
+  min-height: 44px;
+  min-width: 44px;
   font-size: 14px;
-  padding: 16px 4px;
+  padding: 0 4px;
   border: 0;
   border-radius: 0;
   border-bottom: 2px solid transparent;
@@ -157,6 +159,60 @@
   .rc-index { grid-template-columns: 1fr; }
 }
 @media (max-width: 767px) {
-  #main-content .recap { padding: 16px; }
-  .rc-heading h1 { font-size: 24px; }
+  #main-content .recap { padding-bottom: 16px; }
+}
+
+.rc-compare { height: min(88dvh, 860px); }
+.rc-comparison {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+}
+.rc-compare-tabs { display: none; }
+.rc-compare-pane {
+  margin: 0;
+  min-width: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+  padding: 0 clamp(18px, 2vw, 28px) 32px;
+  overflow-wrap: anywhere;
+}
+.rc-compare-pane:focus-visible { outline-offset: -3px; }
+.rc-compare-pane + .rc-compare-pane { border-left: 1px solid var(--ui-border); }
+.rc-compare-label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  position: sticky;
+  top: 0;
+  padding-block: 14px;
+  z-index: 2;
+  border-bottom: 1px solid var(--ui-border);
+  background: var(--ui-surface);
+}
+.rc-compare-title { margin-block: 16px; font-size: 19px; font-weight: 650; line-height: 1.55; }
+.rc-compare-pane .markdown-content { font-size: 15px; }
+@media (max-width: 767px) {
+  .rc-compare { height: min(92dvh, 860px); }
+  .rc-comparison { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .rc-compare-tabs { display: flex; margin: 10px 12px 0; }
+  .rc-compare-tabs [role=tab] { flex: 1; min-height: 44px; font-size: 13px; }
+  .rc-compare-pane[data-state=inactive] { display: none; }
+  .rc-compare-pane + .rc-compare-pane { border-left: 0; }
+  .rc-compare-label { padding-block: 10px; }
+  .rc-version-pickers { padding: 8px 12px; gap: 6px; }
+  .rc-version-pickers .ui-field { font-size: 13px; padding-inline: 8px; gap: 4px; }
+}
+@media (max-height: 540px) {
+  .rc-compare > :first-child { padding-block: 6px; }
+  .rc-version-pickers { max-height: 27dvh; overflow: auto; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .rc-versions { animation: rc-expand var(--ui-motion-fast) ease-out; }
+  .rc-actions button > svg:last-child { transition: transform var(--ui-motion-fast); }
+  @keyframes rc-expand { from { opacity: 0; transform: translateY(-4px); } }
 }

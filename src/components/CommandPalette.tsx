@@ -30,6 +30,11 @@ export default function CommandPalette({
   const term = query.trim();
   const openTasks = useRef(false);
   const modifier = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
+  function searchEverywhere() {
+    if (!term) return;
+    shell.openSearchTerm(term);
+    onClose();
+  }
   const actions = [
     { label: "新建知识", icon: FilePlus2, keywords: ["创建", "添加", "new"], run: shell.openNewKnowledgeCard },
     { label: "生成复盘", icon: WandSparkles, keywords: ["周报", "月报", "周复盘", "月复盘"], run: () => navigate({ to: "/stats", search: { tab: "generate" } }) },
@@ -51,10 +56,16 @@ export default function CommandPalette({
           }}>
           <Dialog.Title className="sr-only">快速跳转</Dialog.Title>
           <Dialog.Description className="sr-only">查找页面、常用操作，或在全站搜索。</Dialog.Description>
-          <Command loop label="快速跳转">
+          <Command loop label="快速跳转" onKeyDownCapture={event => {
+            if (term && event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              event.stopPropagation();
+              searchEverywhere();
+            }
+          }}>
             <div className="ui-command-input-row">
               <Search size={20}/>
-              <Command.Input autoFocus value={query} onValueChange={setQuery} placeholder="查找页面、操作或搜索内容…" className="ui-command-input"/>
+              <Command.Input aria-label="搜索页面、操作或全文" autoFocus value={query} onValueChange={setQuery} placeholder="查找页面、操作或搜索内容…" className="ui-command-input"/>
               <Dialog.Close aria-label="关闭快速跳转"><X size={18}/></Dialog.Close>
             </div>
             <Command.List>
@@ -70,7 +81,7 @@ export default function CommandPalette({
                 {Object.entries(pageShortcuts).map(([key, page]) => {
                   const Icon = icons[page];
                   return (
-                    <Command.Item className="ui-command-item" key={page} value={pageLabels[page]} keywords={[page]}
+                    <Command.Item className="ui-command-item" aria-label={pageLabels[page]} key={page} value={pageLabels[page]} keywords={[page]}
                       onSelect={() => onNavigate(page)}>
                       <Icon size={17}/>{pageLabels[page]}
                       <kbd>{modifier} {key}</kbd>
@@ -79,8 +90,8 @@ export default function CommandPalette({
                 })}
               </Command.Group>
               {term && <Command.Item className="ui-command-item cmd-full-search" forceMount value="global-search"
-                onSelect={() => { void navigate({ to: "/search", search: { q: term } }); onClose(); }}>
-                <Search size={17}/><span>全站搜索「{term}」</span><CornerDownLeft size={15}/>
+                onSelect={searchEverywhere}>
+                <Search size={17}/><span>全站搜索「{term}」</span><kbd>{modifier} Enter</kbd>
               </Command.Item>}
             </Command.List>
             <footer><span>↑ ↓ 选择</span><span>Enter 打开</span><span>Esc 关闭</span></footer>

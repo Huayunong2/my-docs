@@ -149,7 +149,7 @@ try{
   await page.getByRole("button",{name:"关闭空间管理"}).click();
   await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="管理空间");
   await page.reload();
-  const image=page.locator(".kl-space-list .kl-nav-item img");
+  const image=page.locator(".kl-folders .kl-folder img");
   await image.waitFor();
   await image.evaluate(element=>element.decode());
   assert.equal(await image.evaluate(element=>element.naturalWidth),32);
@@ -209,6 +209,20 @@ try{
   await page.locator(".ko-task-dialog").waitFor();
   await page.locator(".ko-task-dialog").getByText("每日总结", { exact: true }).waitFor();
   assert.equal(await page.locator("#ai-task-launcher").count(),0);
+  assert(!await page.evaluate(()=>performance.getEntriesByType("resource").some(e=>/\/(CandidateOrganizer|MarkdownContent)-[^/]+\.js/.test(e.name))),"the usage overview loads neither the candidate form nor Markdown");
+  const idleReads=requests.filter(request=>request.path==="/ai/tasks").length;
+  await page.waitForTimeout(1800);
+  assert.equal(requests.filter(request=>request.path==="/ai/tasks").length,idleReads,"idle panels skip active polling");
+  await page.setViewportSize({width:320,height:480});
+  const taskList=page.getByRole("navigation",{name:"AI 任务列表"});
+  const entry=taskList.getByRole("button",{name:/每日总结/});
+  await entry.click();
+  const back=page.getByRole("button",{name:"返回用量概览"});
+  await page.waitForFunction(()=>document.activeElement?.textContent==="返回用量概览");
+  await page.getByText("用户核对后的每日总结",{exact:true}).waitFor();
+  await back.press("Enter");
+  assert(await entry.evaluate(el=>el===document.activeElement));
+  await page.setViewportSize({width:1440,height:900});
   await page.keyboard.press("Escape");
   await manual.evaluate(element=>new Promise(resolve=>requestAnimationFrame(resolve)));
   assert(await manual.evaluate(element=>element===document.activeElement));
@@ -218,11 +232,11 @@ try{
   await page.evaluate(()=>window.dispatchEvent(new Event("ai-tasks-changed")));
   await page.locator("#ai-task-launcher").waitFor();
  });
- await check("floating AI usage button drags, opens its panel and restores focus",async()=>{const launcher=page.locator("#ai-task-launcher"),before=await launcher.boundingBox();assert(before);await page.mouse.move(before.x+before.width/2,before.y+before.height/2);await page.mouse.down();await page.mouse.move(before.x+before.width/2-90,before.y+before.height/2-70,{steps:6});await page.mouse.up();const after=await launcher.boundingBox();assert(after&&Math.abs(after.x-before.x)>30,"launcher moved with pointer");assert(await page.evaluate(()=>!!localStorage.getItem("ai-usage-launcher-position-v1")),"drag position persists locally");await launcher.click();await page.getByRole("dialog",{name:/AI 使用情况/}).waitFor();assert((await page.locator(".ko-task-dialog").boundingBox()).height<=361,"overview stays compact before selecting a task");await page.keyboard.press("Escape");await page.getByRole("dialog",{name:/AI 使用情况/}).waitFor({state:"hidden"});assert(await launcher.evaluate(e=>e===document.activeElement),"closing the popup restores focus to its button");});
+ await check("floating AI usage button drags, opens its panel and restores focus",async()=>{const launcher=page.locator("#ai-task-launcher"),before=await launcher.boundingBox();assert(before);await page.mouse.move(before.x+before.width/2,before.y+before.height/2);await page.mouse.down();await page.mouse.move(before.x+before.width/2-90,before.y+before.height/2-70,{steps:6});await page.mouse.up();const after=await launcher.boundingBox();assert(after&&Math.abs(after.x-before.x)>30,"launcher moved with pointer");assert(await page.evaluate(()=>!!localStorage.getItem("ai-usage-launcher-position-v1")),"drag position persists locally");await launcher.click();await page.getByRole("dialog",{name:/AI 用量与任务/}).waitFor();assert((await page.locator(".ko-task-dialog").boundingBox()).height<=361,"overview stays compact before selecting a task");await page.keyboard.press("Escape");await page.getByRole("dialog",{name:/AI 用量与任务/}).waitFor({state:"hidden"});assert(await launcher.evaluate(e=>e===document.activeElement),"closing the popup restores focus to its button");});
  await check("one click creates actual reuse, detail dismissal preserves one history entry",async()=>{await page.getByRole("button",{name:"记录本次使用",exact:true}).dblclick();await page.getByText("已记录一次，可选填使用场景。",{exact:true}).waitFor();assert(await page.getByRole("button",{name:"记录本次使用",exact:true}).isDisabled(),"finish optional details before recording again");await page.getByRole("button",{name:"稍后补充",exact:true}).click();assert.equal(events.length,1);assert.equal(events[0].deleted,undefined);assert.equal(await page.locator("[data-knowledge-reuse-panel]").count(),1);await page.getByRole("button",{name:/收起历史/}).click();assert.equal(requests.filter(r=>r.path==="/knowledge-reuse").length,1);});
  await check("reuse supports optional context and explicit undo",async()=>{await page.getByRole("button",{name:/查看历史/}).click();await page.getByRole("button",{name:"补充详情",exact:true}).click();await page.getByText("补充这次复用的使用场景。",{exact:true}).waitFor();await page.getByRole("combobox",{name:"用于哪个项目",exact:true}).click();await page.getByRole("option",{name:"产品优化",exact:true}).click();await page.getByLabel("解决了什么问题").fill("减少候选整理步骤");await page.getByRole("button",{name:"保存详情",exact:true}).click();assert.equal(events[0].problem,"减少候选整理步骤");await page.locator(".ko-reuse").screenshot({path:`${out}/reuse-panel.png`});});
  await check("candidate edits and multi-value typing survive switching AI tasks",async()=>{await page.locator("#ai-task-launcher").click();await page.locator('.ko-task-grid nav button').first().click();await page.getByLabel("正文",{exact:true}).fill("保留用户编辑的候选正文。");await page.getByLabel("标签",{exact:true}).fill("");await page.getByLabel("标签",{exact:true}).pressSequentially("方法, 复用");assert.equal(await page.getByLabel("标签",{exact:true}).inputValue(),"方法, 复用");await page.getByLabel("空间",{exact:true}).fill("");await page.getByLabel("空间",{exact:true}).pressSequentially("产品优化, 工作台");assert.equal(await page.getByLabel("空间",{exact:true}).inputValue(),"产品优化, 工作台");await page.locator('.ko-task-grid nav button').nth(1).click();await page.getByText("用户核对后的每日总结",{exact:true}).waitFor();assert.equal(await page.getByRole("link",{name:"返回原记录",exact:true}).getAttribute("href"),"/today?date=2026-10-10");await page.evaluate(()=>{Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async text=>{window.__copiedSummary=text;}}});});await page.getByRole("button",{name:"复制总结",exact:true}).click();assert.equal(await page.evaluate(()=>window.__copiedSummary),"用户核对后的每日总结");await page.locator('.ko-task-grid nav button').first().click();await page.getByLabel("正文",{exact:true}).waitFor();assert.equal(await page.getByLabel("正文",{exact:true}).inputValue(),"保留用户编辑的候选正文。");assert.equal(await page.getByLabel("标签",{exact:true}).inputValue(),"方法, 复用");await page.getByRole("button",{name:"返回用量概览",exact:true}).click();assert((await page.locator(".ko-task-dialog").boundingBox()).height<=361);await page.keyboard.press("Escape");});
- await check("candidate merge retains edits after conflict",async()=>{await page.getByRole("button",{name:/AI 使用情况与任务/}).click();await page.locator('.ko-task-grid nav button').first().click();await page.locator('.ko-task-title h3').waitFor();const {titleBox,closeBox}=await page.locator('.ko-task-dialog').evaluate(panel=>({titleBox:panel.querySelector('header h2').getBoundingClientRect().toJSON(),closeBox:panel.querySelector('button[aria-label="关闭 AI 使用情况"]').getBoundingClientRect().toJSON()}));assert(Math.abs(titleBox.y-closeBox.y)<24&&closeBox.x>titleBox.x+titleBox.width,'close button stays beside the title');await page.locator('.ko-task-dialog').screenshot({path:out+'/ai-usage-overview.png'});await page.locator('.ko-similar .ko-match').first().click();await page.getByLabel("最终正文").fill("人工核对后的合并正文，保留双方来源。");await page.keyboard.press("Escape");await page.locator("#ai-task-launcher").click();await page.getByLabel("最终正文",{exact:true}).waitFor();assert.equal(await page.getByLabel("最终正文",{exact:true}).inputValue(),"人工核对后的合并正文，保留双方来源。","closing the panel preserves the merge draft");await page.locator(".ko-task-grid nav button").nth(1).click();await page.getByText("用户核对后的每日总结",{exact:true}).waitFor();await page.locator(".ko-task-grid nav button").first().click();assert.equal(await page.getByLabel("最终正文",{exact:true}).inputValue(),"人工核对后的合并正文，保留双方来源。","switching tasks preserves the merge draft");await page.getByRole("button",{name:"确认合并",exact:true}).click();await page.getByRole("alert").filter({hasText:"目标知识已经变化"}).waitFor();assert.equal(await page.getByLabel("最终正文").inputValue(),"人工核对后的合并正文，保留双方来源。");await page.locator(".ko-task-dialog").screenshot({path:`${out}/candidate-merge.png`});assert(await page.getByRole("button",{name:"确认合并",exact:true}).isDisabled(),"stale version cannot be resubmitted");await page.getByRole("button",{name:"读取最新版本并重新对照",exact:true}).click();await page.getByText("已读取最新版本。你的编辑内容已保留，请对照后再次确认。",{exact:true}).waitFor();assert.equal(await page.getByLabel("最终正文").inputValue(),"人工核对后的合并正文，保留双方来源。");await page.getByText("其他设备更新后的最新正文。",{exact:true}).waitFor();await page.getByRole("button",{name:"确认合并",exact:true}).click();await page.getByText("本任务的候选知识已处理完成。",{exact:true}).waitFor();assert.equal(cards[0].usage_count,4);await page.locator(".ko-task-grid nav button").nth(1).click();await page.getByText("用户核对后的每日总结",{exact:true}).waitFor();await page.locator(".ko-task-grid nav button").first().click();await page.getByText("本任务的候选知识已处理完成。",{exact:true}).waitFor();assert.equal(await page.getByLabel("正文",{exact:true}).count(),0,"processed candidate stays processed when returning to the task");await page.keyboard.press("Escape");await page.locator(".ko-task-dialog").waitFor({state:"hidden"});assert(await page.locator(".ko-task-launcher").evaluate(e=>e===document.activeElement),"task dialog restores keyboard focus");});
+ await check("candidate merge retains edits after conflict",async()=>{await page.getByRole("button",{name:/AI 使用情况与任务/}).click();await page.locator('.ko-task-grid nav button').first().click();await page.locator('.ko-task-title h3').waitFor();const {titleBox,closeBox}=await page.locator('.ko-task-dialog').evaluate(panel=>({titleBox:panel.querySelector('header h2').getBoundingClientRect().toJSON(),closeBox:panel.querySelector('button[aria-label="关闭 AI 用量与任务"]').getBoundingClientRect().toJSON()}));assert(Math.abs(titleBox.y-closeBox.y)<24&&closeBox.x>titleBox.x+titleBox.width,'close button stays beside the title');await page.locator('.ko-task-dialog').screenshot({path:out+'/ai-usage-overview.png'});await page.locator('.ko-similar .ko-match').first().click();await page.getByLabel("最终正文").fill("人工核对后的合并正文，保留双方来源。");await page.keyboard.press("Escape");await page.locator("#ai-task-launcher").click();await page.getByLabel("最终正文",{exact:true}).waitFor();assert.equal(await page.getByLabel("最终正文",{exact:true}).inputValue(),"人工核对后的合并正文，保留双方来源。","closing the panel preserves the merge draft");await page.locator(".ko-task-grid nav button").nth(1).click();await page.getByText("用户核对后的每日总结",{exact:true}).waitFor();await page.locator(".ko-task-grid nav button").first().click();assert.equal(await page.getByLabel("最终正文",{exact:true}).inputValue(),"人工核对后的合并正文，保留双方来源。","switching tasks preserves the merge draft");await page.getByRole("button",{name:"确认合并",exact:true}).click();await page.getByRole("alert").filter({hasText:"目标知识已经变化"}).waitFor();assert.equal(await page.getByLabel("最终正文").inputValue(),"人工核对后的合并正文，保留双方来源。");await page.locator(".ko-task-dialog").screenshot({path:`${out}/candidate-merge.png`});assert(await page.getByRole("button",{name:"确认合并",exact:true}).isDisabled(),"stale version cannot be resubmitted");await page.getByRole("button",{name:"读取最新版本并重新对照",exact:true}).click();await page.getByText("已读取最新版本。你的编辑内容已保留，请对照后再次确认。",{exact:true}).waitFor();assert.equal(await page.getByLabel("最终正文").inputValue(),"人工核对后的合并正文，保留双方来源。");await page.getByText("其他设备更新后的最新正文。",{exact:true}).waitFor();await page.getByRole("button",{name:"确认合并",exact:true}).click();await page.getByText("本任务的候选知识已处理完成。",{exact:true}).waitFor();assert.equal(cards[0].usage_count,4);await page.locator(".ko-task-grid nav button").nth(1).click();await page.getByText("用户核对后的每日总结",{exact:true}).waitFor();await page.locator(".ko-task-grid nav button").first().click();await page.getByText("本任务的候选知识已处理完成。",{exact:true}).waitFor();assert.equal(await page.getByLabel("正文",{exact:true}).count(),0,"processed candidate stays processed when returning to the task");await page.keyboard.press("Escape");await page.locator(".ko-task-dialog").waitFor({state:"hidden"});assert(await page.locator(".ko-task-launcher").evaluate(e=>e===document.activeElement),"task dialog restores keyboard focus");});
  await check("completed AI task hides the desktop launcher",async()=>{
   tasks[1].status="completed";
   await page.locator("#ai-task-launcher").waitFor({state:"hidden"});
@@ -230,13 +244,90 @@ try{
  await check("simple display preserves settings and runtime overview is readable",async()=>{await page.goto(origin+"/settings?tab=appearance");await page.getByLabel("简洁显示",{exact:false}).check();assert.equal(await page.evaluate(()=>document.documentElement.dataset.simpleDisplay),"true");await page.goto(origin+"/settings?tab=connect");await page.getByRole("heading",{name:"运行概览",exact:true}).waitFor();await page.getByText("23.5%",{exact:true}).waitFor();});
  await check("existing drafts confirm through the shared organizer",async()=>{await page.goto(origin+"/knowledge/synthetic-1");await page.locator(".ko-organize-existing > summary").click();await page.getByRole("button",{name:"确认入库",exact:true}).click();await page.waitForTimeout(200);assert.equal(cards[1].status,"confirmed");assert.equal(cards[1].id,"synthetic-1");});
  await check("mobile supplementary editing saves without replacing record content",async()=>{
- await page.setViewportSize({width:390,height:844});await page.goto(origin+"/today?date="+todayRecord.date);await page.locator(".today-reading-title").waitFor();const original=todayRecord.content;await page.getByRole("button",{name:"补记",exact:true}).click();await page.getByLabel("今日记录标题",{exact:true}).fill("移动阅读记录 · 已补记");await page.locator(".cm-content").click();await page.locator(".cm-content").press("Control+End");await page.keyboard.insertText("\n\n补记：手机端追加的阅读笔记。");await page.getByRole("button",{name:"返回阅读",exact:true}).click();await page.getByRole("button",{name:"今日记录操作",exact:true}).click();await page.getByRole("button",{name:"立即保存",exact:true}).click();await page.waitForFunction(()=>document.querySelector(".today-reading-status")?.textContent.includes("已同步"));assert.equal(todayRecord.title,"移动阅读记录 · 已补记");assert.equal(todayRecord.content,original+"\n\n补记：手机端追加的阅读笔记。");assert.deepEqual(todayRecord.tags,["阅读"]);assert.deepEqual(todayRecord.spaces,["产品优化"]);await page.screenshot({path:out+"/today-mobile-saved.png"});
+ await page.setViewportSize({width:390,height:844});await page.goto(origin+"/today?date="+todayRecord.date);await page.locator(".today-reading-title").waitFor();const original=todayRecord.content;await page.getByRole("button",{name:"补记",exact:true}).click();await page.getByLabel("今日记录标题",{exact:true}).fill("移动阅读记录 · 已补记");await page.locator(".cm-content").click();await page.locator(".cm-content").press("Control+End");await page.keyboard.insertText("\n\n补记：手机端追加的阅读笔记。");await page.getByRole("button",{name:"返回阅读",exact:true}).click();await page.getByRole("button",{name:"今日记录操作",exact:true}).click();await page.getByRole("button",{name:"立即保存",exact:true}).click();await page.waitForFunction(()=>document.querySelector(".journal-cover [role=status]")?.textContent.includes("已同步"));assert.equal(todayRecord.title,"移动阅读记录 · 已补记");assert.equal(todayRecord.content,original+"\n\n补记：手机端追加的阅读笔记。");assert.deepEqual(todayRecord.tags,["阅读"]);assert.deepEqual(todayRecord.spaces,["产品优化"]);await page.screenshot({path:out+"/today-mobile-saved.png"});
+ });
+ await check("one editor keeps selection, undo and width across focus and responsive layouts", async () => {
+  await page.setViewportSize({width:1440,height:900});
+  await page.goto(origin+"/today?date="+todayRecord.date);
+  const editor = page.locator(".cm-content");
+  await editor.waitFor();
+  const node = await editor.elementHandle();
+  const separator = page.getByRole("separator", { name: "调整编辑与预览区宽度" });
+  await separator.press("ArrowLeft");
+  const original = await editor.innerText();
+  const first = page.locator(".today-editor-pane");
+  const width = (await first.boundingBox()).width;
+  await editor.press("Control+Home");
+  await page.keyboard.insertText("test");
+  await page.keyboard.press("Shift+Home");
+  const sameSelection = async () => {
+    assert(await editor.evaluate((current, initial) => current === initial, node));
+    await editor.focus();
+    await page.waitForFunction(() => window.getSelection()?.toString() === "test");
+  };
+  await sameSelection();
+  await page.getByRole("button", { name: "专注编辑", exact: true }).click();
+  await separator.waitFor({state:"hidden"});
+  await sameSelection();
+  await page.keyboard.press("Escape");
+  await separator.waitFor();
+  await page.setViewportSize({width:1024,height:580});
+  await page.getByRole("button", { name: "阅读预览", exact: true }).click();
+  await first.waitFor({state:"hidden"});
+  await page.getByRole("button", { name: "编辑记录", exact: true }).click();
+  await sameSelection();
+  assert((await first.boundingBox()).width > 700);
+  await page.setViewportSize({width:390,height:844});
+  await page.getByRole("button", { name: "补记", exact: true }).click();
+  await sameSelection();
+  await page.setViewportSize({width:1440,height:900});
+  await separator.waitFor();
+  await page.waitForFunction(w => Math.abs(document.querySelector(".today-editor-pane").getBoundingClientRect().width - w) <= 2, width);
+  await sameSelection();
+  await page.keyboard.press("Control+z");
+  assert.equal(await editor.innerText(), original);
+  await page.keyboard.press("Control+s");
+  await page.waitForFunction(() => document.querySelector(".journal-status")?.textContent.includes("已同步"));
+  await page.getByRole("button", {name:"前一天"}).click();
+  await page.waitForFunction(initial => !initial.isConnected, node);
+  await editor.press("Control+z");
+  await editor.locator(".cm-placeholder").waitFor();
+  assert.equal((await editor.innerText()).trim(), "记录 2026-10-08 的进展、想法与收获…", "undo must never expose another date");
+ });
+ await check("late or unavailable editor resources preserve the selected record", async () => {
+  await page.setViewportSize({width:1440,height:900});
+  const chunk = "**/assets/WorkbenchSplit-*.js";
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  await page.route(chunk, async route => { await gate; await route.continue(); });
+  await page.goto(origin+"/today?date="+todayRecord.date);
+  await page.locator(".workbench-split-loading").waitFor();
+  await page.getByRole("button", {name:"前一天"}).click();
+  await page.waitForURL(url => url.searchParams.get("date") === "2026-10-08");
+  release();
+  await page.locator(".cm-content").waitFor();
+  await page.locator(".cm-content .cm-placeholder").waitFor();
+  assert.equal((await page.locator(".cm-content").innerText()).trim(), "记录 2026-10-08 的进展、想法与收获…");
+  await page.unroute(chunk);
+  await page.route(chunk, route => route.abort());
+  await page.goto(origin+"/today?date="+todayRecord.date);
+  await page.locator(".workbench-split-fallback .cm-content").waitFor();
+  assert.equal((await page.locator(".cm-content .cm-line").allTextContents()).join("\n"), todayRecord.content);
+  await page.unroute(chunk);
+  const editorChunk = "**/assets/MarkdownEditor-*.js";
+  await page.route(editorChunk, route => route.abort());
+  await page.goto(origin+"/today?date="+todayRecord.date);
+  const plain = page.locator('.today-writing-surface textarea');
+  await plain.waitFor();
+  assert.equal(await plain.inputValue(), todayRecord.content);
+  assert(await plain.isEditable());
+  await page.unroute(editorChunk);
  });
  await check("mobile search reading returns to its query and actual scroll position",async()=>{
- await page.setViewportSize({width:390,height:844});await page.goto(origin+"/search?q=可持续&scope=cards");await page.locator(".ft-result-main").nth(6).waitFor();const target=page.locator(".ft-result-main").nth(6);await target.scrollIntoViewIfNeeded();const before=await page.evaluate(()=>({main:document.getElementById("main-content").scrollTop,results:document.querySelector(".ft-search-results").scrollTop}));assert(Math.max(before.main,before.results)>100,"exercise a genuinely scrolled result list");const previous=page.url();await target.click();await page.locator(".kl-reading").waitFor();assert((await page.locator(".kl-reading-content").boundingBox()).y<260);assert.equal(await page.locator(".kl-entry-info").getAttribute("open"),null);await page.getByRole("button",{name:"返回搜索结果",exact:true}).click();await page.waitForURL(previous);await page.locator(".ft-result-main").nth(6).waitFor();await page.waitForTimeout(150);assert.equal(await page.getByRole("searchbox",{name:"搜索记录、知识或复盘"}).inputValue(),"可持续");const after=await page.evaluate(()=>({main:document.getElementById("main-content").scrollTop,results:document.querySelector(".ft-search-results").scrollTop}));assert(Math.abs(after.main-before.main)<=2&&Math.abs(after.results-before.results)<=2,`search position restored: ${JSON.stringify(before)} -> ${JSON.stringify(after)}`);assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute("data-card-id")),"synthetic-6","return restores focus without moving the result list");await page.screenshot({path:out+"/search-return-restored.png"});
+ await page.setViewportSize({width:390,height:844});await page.goto(origin+"/search?q=可持续&scope=cards");await page.locator(".find-main").nth(6).waitFor();const target=page.locator(".find-main").nth(6);const selectedId=await target.getAttribute("data-card-id");assert(selectedId);await target.scrollIntoViewIfNeeded();const before=await page.evaluate(()=>({main:document.getElementById("main-content").scrollTop,results:document.querySelector(".find-list").scrollTop}));assert(Math.max(before.main,before.results)>100,"exercise a genuinely scrolled result list");const previous=page.url();await target.click();await page.locator(".kl-reading").waitFor();assert((await page.locator(".kl-reading-content").boundingBox()).y<260);assert.equal(await page.locator(".kl-entry-info").getAttribute("open"),null);await page.getByRole("button",{name:"返回搜索结果",exact:true}).click();await page.waitForURL(previous);await page.locator(".find-main").nth(6).waitFor();await page.waitForTimeout(150);assert.equal(await page.getByRole("searchbox",{name:"搜索记录、知识或复盘"}).inputValue(),"可持续");const after=await page.evaluate(()=>({main:document.getElementById("main-content").scrollTop,results:document.querySelector(".find-list").scrollTop}));assert(Math.abs(after.main-before.main)<=2&&Math.abs(after.results-before.results)<=2,`search position restored: ${JSON.stringify(before)} -> ${JSON.stringify(after)}`);assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute("data-card-id")),selectedId,"return restores focus without moving the result list");await page.screenshot({path:out+"/search-return-restored.png"});
  });
  await check("mobile reading distinguishes loading, failed requests and confirmed empty dates",async()=>{
- failToday=true;await page.goto(origin+"/today?date=2026-10-08");await page.getByRole("heading",{name:"暂时无法读取记录",exact:true}).waitFor();assert.equal(await page.getByRole("heading",{name:"这一天还没有记录",exact:true}).count(),0);failToday=false;slowToday=true;await page.getByRole("button",{name:"重新读取",exact:true}).click();await page.getByText("正在读取记录…",{exact:true}).waitFor();assert(await page.getByRole("button",{name:"补记",exact:true}).isDisabled());await page.getByRole("heading",{name:"这一天还没有记录",exact:true}).waitFor();await page.getByText("尚无记录",{exact:true}).waitFor();slowToday=false;
+ failToday=true;await page.goto(origin+"/today?date=2026-10-08");await page.getByRole("heading",{name:"暂时无法读取记录",exact:true}).waitFor();assert.equal(await page.getByRole("heading",{name:"这一天还没有记录",exact:true}).count(),0);failToday=false;slowToday=true;await page.getByRole("button",{name:"重新读取",exact:true}).click();await page.getByText("正在读取记录…",{exact:true}).waitFor();assert(await page.getByRole("button",{name:"补记",exact:true}).isDisabled());await page.getByRole("heading",{name:"这一天还没有记录",exact:true}).waitFor();await page.locator(".journal-cover [role=status]").filter({hasText:"尚无记录"}).waitFor();slowToday=false;
  });
  // Unload the old reader before changing width: its media-change request must not be counted as a new-page request.
  for(const width of [360,390,430,768,1024,1440])for(const theme of ["light","dark"]){await page.evaluate(theme=>{localStorage.setItem("themeMode",theme);localStorage.setItem("simple-display","0");},theme);await page.goto("about:blank");await page.setViewportSize({width,height:1000});const beforeWallpapers=requests.filter(r=>r.path.startsWith("/wallpapers")).length;await page.goto(origin+"/knowledge/synthetic-1");await page.locator(".kl-reading").waitFor();await page.waitForTimeout(200);assert.equal(requests.filter(r=>r.path.startsWith("/wallpapers")).length-beforeWallpapers,0,"no wallpaper request");assert.equal(await page.evaluate(()=>document.documentElement.classList.contains("dark")),theme==="dark");const contrast=await page.evaluate(()=>{
@@ -254,16 +345,150 @@ try{
  tasks[1].status="running";
  await page.evaluate(()=>window.dispatchEvent(new Event("ai-tasks-changed")));
  await page.locator("#ai-task-launcher").waitFor();
- await page.getByRole("button",{name:"打开更多入口",exact:true}).click();await page.getByRole("button",{name:"AI 用量与任务",exact:true}).click();await page.getByRole("dialog",{name:/AI 使用情况/}).waitFor();assert(await page.locator(".ko-task-overlay").isVisible());
+ await page.getByRole("button",{name:"打开更多入口",exact:true}).click();await page.getByRole("button",{name:"AI 用量与任务",exact:true}).click();await page.getByRole("dialog",{name:/AI 用量与任务/}).waitFor();assert(await page.locator(".ko-task-overlay").isVisible());
  await page.locator(".ko-task-dialog").evaluate(panel=>Promise.all(panel.getAnimations().map(animation=>animation.finished)));
  const sheet=await page.locator(".ko-task-dialog").boundingBox();assert(sheet.x===0&&Math.abs(sheet.width-width)<2&&Math.abs(sheet.y+sheet.height-1000)<2,"mobile AI is an edge-to-edge bottom sheet");
- await page.screenshot({path:out+"/ai-usage-mobile-dark.png"});await page.keyboard.press("Escape");await page.getByRole("dialog",{name:/AI 使用情况/}).waitFor({state:"hidden"});await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="打开更多入口");
- await page.getByRole("button",{name:"打开更多入口",exact:true}).click();await page.getByRole("button",{name:"AI 用量与任务",exact:true}).click();await page.getByRole("dialog",{name:/AI 使用情况/}).waitFor();await page.locator(".ko-task-grid nav button").first().click();await page.getByLabel("正文",{exact:true}).waitFor();await page.setViewportSize({width:390,height:500});await page.waitForTimeout(100);await page.getByRole("button",{name:"确认入库",exact:true}).scrollIntoViewIfNeeded();const action=await page.getByRole("button",{name:"确认入库",exact:true}).boundingBox();assert(action&&action.y>=0&&action.y+action.height<=500,"short viewport keeps candidate confirmation reachable");await page.screenshot({path:out+"/ai-usage-mobile-short.png"});await page.evaluate(()=>{Object.defineProperty(visualViewport,"height",{configurable:true,value:420});Object.defineProperty(visualViewport,"offsetTop",{configurable:true,value:0});visualViewport.dispatchEvent(new Event("resize"));});await page.waitForTimeout(100);await page.getByRole("button",{name:"确认入库",exact:true}).scrollIntoViewIfNeeded();// Chromium rounds scrollTop to a CSS pixel; use the same 1px geometry tolerance as navigation checks.
+ await page.screenshot({path:out+"/ai-usage-mobile-dark.png"});await page.keyboard.press("Escape");await page.getByRole("dialog",{name:/AI 用量与任务/}).waitFor({state:"hidden"});await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="打开更多入口");
+ await page.getByRole("button",{name:"打开更多入口",exact:true}).click();await page.getByRole("button",{name:"AI 用量与任务",exact:true}).click();await page.getByRole("dialog",{name:/AI 用量与任务/}).waitFor();await page.locator(".ko-task-grid nav button").first().click();await page.getByLabel("正文",{exact:true}).waitFor();await page.setViewportSize({width:390,height:500});await page.waitForTimeout(100);await page.getByRole("button",{name:"确认入库",exact:true}).scrollIntoViewIfNeeded();const action=await page.getByRole("button",{name:"确认入库",exact:true}).boundingBox();assert(action&&action.y>=0&&action.y+action.height<=500,"short viewport keeps candidate confirmation reachable");await page.screenshot({path:out+"/ai-usage-mobile-short.png"});await page.evaluate(()=>{Object.defineProperty(visualViewport,"height",{configurable:true,value:420});Object.defineProperty(visualViewport,"offsetTop",{configurable:true,value:0});visualViewport.dispatchEvent(new Event("resize"));});await page.waitForTimeout(100);await page.getByRole("button",{name:"确认入库",exact:true}).scrollIntoViewIfNeeded();// Chromium rounds scrollTop to a CSS pixel; use the same 1px geometry tolerance as navigation checks.
  const keyboardAction=await page.getByRole("button",{name:"确认入库",exact:true}).boundingBox();await fs.writeFile(out+"/keyboard-geometry.json",JSON.stringify(await page.evaluate(()=>{const names=["#ai-task-panel",".ko-task-body",".ko-task-detail",".ko-actions"];return names.map(name=>{const e=document.querySelector(name),s=getComputedStyle(e);return {name,rect:e.getBoundingClientRect().toJSON(),scrollTop:e.scrollTop,scrollHeight:e.scrollHeight,clientHeight:e.clientHeight,padding:s.padding,overflow:s.overflow,height:s.height,bottom:s.bottom};});}),null,2));assert(keyboardAction.y>=0&&keyboardAction.y+keyboardAction.height<=421,`visual viewport keeps confirmation above the emulated keyboard: ${JSON.stringify(keyboardAction)}`);await page.screenshot({path:out+"/ai-usage-mobile-keyboard.png"});await page.evaluate(()=>{delete visualViewport.height;delete visualViewport.offsetTop;visualViewport.dispatchEvent(new Event("resize"));});await page.keyboard.press("Escape");await page.setViewportSize({width:390,height:1000});
- tasks[1].status="running";await page.evaluate(()=>window.dispatchEvent(new Event("ai-tasks-changed")));await page.locator('#ai-task-launcher[data-running="true"]').waitFor({state:"visible"});const reading=await page.locator("#main-content").boundingBox(),bar=await page.locator("#ai-task-launcher").boundingBox(),navigation=await page.locator(".shell-mobile-nav").boundingBox();assert(reading.y+reading.height<=bar.y+1&&bar.y+bar.height<=navigation.y+1,"running task occupies reserved space outside the reading viewport");await page.screenshot({path:out+"/knowledge-mobile-running-task.png"});await page.locator("#ai-task-launcher").click();await page.getByRole("dialog",{name:/AI 使用情况/}).waitFor();await page.getByRole("button",{name:"关闭 AI 使用情况",exact:true}).click();tasks[1].status="completed";await page.evaluate(()=>window.dispatchEvent(new Event("ai-tasks-changed")));await page.locator("#ai-task-launcher").waitFor({state:"hidden"});
+ tasks[1].status="running";await page.evaluate(()=>window.dispatchEvent(new Event("ai-tasks-changed")));await page.locator('#ai-task-launcher[data-running="true"]').waitFor({state:"visible"});const reading=await page.locator("#main-content").boundingBox(),bar=await page.locator("#ai-task-launcher").boundingBox(),navigation=await page.locator(".shell-mobile-nav").boundingBox();assert(reading.y+reading.height<=bar.y+1&&bar.y+bar.height<=navigation.y+1,"running task occupies reserved space outside the reading viewport");await page.screenshot({path:out+"/knowledge-mobile-running-task.png"});await page.locator("#ai-task-launcher").click();await page.getByRole("dialog",{name:/AI 用量与任务/}).waitFor();await page.getByRole("button",{name:"关闭 AI 用量与任务",exact:true}).click();tasks[1].status="completed";await page.evaluate(()=>window.dispatchEvent(new Event("ai-tasks-changed")));await page.locator("#ai-task-launcher").waitFor({state:"hidden"});
  checks.push("mobile reading, task sheet, short viewport and running status never overlap navigation");
 
  }metrics.push({width,theme,...await page.evaluate(()=>({lcp:window.__lcp||null,cls:window.__cls||0,longTasks:window.__longTasks||[],resources:performance.getEntriesByType("resource").length}))});}
+  await check("editing a review question preserves form focus and does not reload the list on cancel", async () => {
+    const previous = page.viewportSize();
+    await page.setViewportSize({width:1440,height:900});
+    const from=requests.length;
+    await page.goto(origin+"/knowledge/synthetic-0");
+    const start = requests.length;
+    await page.locator(".kl-detail-toolbar").getByRole("button",{name:"复习",exact:true}).click();
+    const panel = page.locator("#knowledge-review-panel");
+    const create = panel.getByRole("button",{name:"添加复习题",exact:true});
+    await create.click();
+    const prompt = panel.getByRole("textbox",{name:"问题",exact:true});
+    await prompt.waitFor();
+    assert(await prompt.evaluate(el => el === document.activeElement));
+    await panel.getByRole("button",{name:"保存复习题"}).click();
+    await panel.getByRole("alert").waitFor();
+    await prompt.fill("如何判断生命周期？");
+    await panel.getByRole("button",{name:"保存复习题"}).click();
+    const answer = panel.getByRole("textbox",{name:"答案",exact:true});
+    assert(await answer.evaluate(el => el === document.activeElement));
+    await page.setViewportSize({width:320,height:568});
+    await page.screenshot({path:out+"/review-item-narrow.png"});
+    assert.equal(await prompt.inputValue(),"如何判断生命周期？");
+    const field = await answer.boundingBox();
+    const nav = await page.locator(".shell-mobile-nav").boundingBox();
+    assert(field && nav && field.y >= 48 && field.y + field.height <= nav.y + 1, "the focused field stays above the bottom navigation");
+    assert(await panel.evaluate(el=>el.scrollWidth <= el.clientWidth+1));
+    await panel.getByRole("button",{name:"取消",exact:true}).click();
+    assert(await create.evaluate(el=>el===document.activeElement));
+    assert.equal(requests.slice(start).filter(r=>r.path.endsWith("/review-items")).length,1);
+    assert.equal(requests.slice(from).filter(r=>r.path==="/review/due").length,1,"recording an open does not invalidate the queue");
+    await page.setViewportSize(previous);
+  });
+ await check("a late delete or undo never closes the next record or replaces a new draft", async () => {
+  await page.setViewportSize({width:1440,height:900});
+  const first={...todayRecord,preview:todayRecord.content,id:"slow-first",date:"2026-11-14",title:"第一份记录"};
+  const second={...todayRecord,preview:todayRecord.content,id:"slow-next",date:"2026-11-13",title:"第二份记录"};
+  const title=page.getByLabel("今日记录标题",{exact:true});
+  const confirm=page.getByRole("button",{name:"移入回收站",exact:true});
+  const undo=page.getByRole("button",{name:"撤销删除",exact:true});
+  const writes=[],details=[];
+  let removed=false,release,pending,delayRead=false;
+  const stall=()=>{pending=new Promise(resolve=>{release=resolve;});};
+  const pattern=/\/api\/articles(?:[/?]|$)/;
+  await page.route(pattern,async route=>{
+   const request=route.request(),method=request.method(),url=new URL(request.url());
+   const path=url.pathname.slice("/api/articles".length);
+   if(method!=="GET")writes.push([method,path]);
+   if(method==="DELETE"&&path==="/slow-first"){
+    await pending;removed=true;return route.fulfill({status:204});
+   }
+   if(method==="POST"&&path==="/slow-first/restore"){
+    removed=false;return route.fulfill({status:204});
+   }
+   const items=removed?[second]:[first,second];
+   if(path==="")return route.fulfill({json:{items,total:items.length,page:1,page_size:20,has_more:false}});
+   if(path==="/today"){
+    if(delayRead)await pending;
+    return route.fulfill({json:items.find(r=>r.date===url.searchParams.get("date"))||null});
+   }
+   if(path.startsWith("/slow-")){
+    if(method==="GET")details.push(path);
+    if(method==="PUT")Object.assign(first,request.postDataJSON());
+    return route.fulfill({json:path==="/slow-first"?first:second});
+   }
+   return route.fallback();
+  });
+  await page.route("**/api/archive/2026/*",r=>r.fulfill({json:[first,second]}));
+  const move=async trigger=>{
+   const sent=page.waitForRequest(r=>r.method()==="DELETE"&&r.url().endsWith("/articles/slow-first"));
+   await trigger();
+   await confirm.click();
+   await sent;
+  };
+  const moveToday=()=>move(async()=>{
+   await page.getByRole("button",{name:"更多操作",exact:true}).click();
+   await page.getByRole("menuitem",{name:"移入回收站",exact:true}).click();
+  });
+  try{
+   stall();
+   await page.goto(origin+"/history");
+   await page.locator(".jr-open").first().click();
+   await move(()=>page.getByRole("button",{name:"移入记录回收站",exact:true}).click());
+   await page.locator(".jr-open").nth(1).click();
+   await page.locator(".article-detail-header").getByText(second.title).waitFor();
+   assert(await page.getByRole("button",{name:"移入记录回收站",exact:true}).isDisabled());
+   release();
+   await page.locator(".jr-open").nth(1).waitFor({state:"detached"});
+   assert(await page.locator(".article-detail-header").getByText(second.title).isVisible());
+   assert.deepEqual(details,["/slow-first","/slow-next"]);
+   await undo.click();
+   await page.locator(".jr-open").nth(1).waitFor();
+   await page.goto(origin+"/today?date="+first.date);
+   await title.waitFor();
+   stall();
+   await moveToday();
+   await page.getByRole("button",{name:"前一天"}).click();
+   const waitForTitle=value=>page.waitForFunction(t=>document.querySelector(".today-title-input")?.value===t,value);
+   await waitForTitle(second.title);
+   release();
+   await undo.click();
+   assert.equal(await title.inputValue(),second.title);
+   await page.getByText("已恢复 "+first.date+" 的记录").waitFor();
+   await page.goto(origin+"/today?date="+first.date);
+   await waitForTitle(first.title);
+   await moveToday();
+   await undo.click();
+   await waitForTitle(first.title);
+   await title.fill("恢复后修改");
+   const saved=page.waitForResponse(r=>r.request().method()==="PUT"&&r.url().endsWith("/articles/slow-first"));
+   await page.keyboard.press("Control+s");
+   await saved;
+   assert.deepEqual(writes.at(-1),["PUT","/slow-first"]);
+   await moveToday();
+   await undo.waitFor();
+   delayRead=true;
+   stall();
+   const restoring=page.waitForRequest("**/api/articles/today*");
+   await undo.click();
+   await restoring;
+   await title.fill("正在写下一段");
+   const restored=page.waitForResponse("**/api/articles/today*");
+   release();
+   await restored;
+   await page.getByText("已恢复 "+first.date+" 的记录").last().waitFor();
+   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+   assert.equal(await title.inputValue(),"正在写下一段");
+   assert(!writes.some(([method,path])=>method==="POST"&&!path),"undo reuses the original record");
+  }finally{
+   release();
+   await page.goto(origin+"/knowledge");
+   await page.unroute(pattern);
+   await page.unroute("**/api/archive/2026/*");
+  }
+ });
  await check("offline state explains local-only drafts",async()=>{await context.setOffline(true);await page.getByText("当前离线：",{exact:false}).waitFor();await context.setOffline(false);});
  assert.deepEqual(errors,[]);
  console.log(`All ${checks.length} optimization checks passed.`);

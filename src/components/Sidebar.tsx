@@ -10,6 +10,7 @@ import {
 } from "./ui/dropdown-menu";
 import {
   navigationIndex,
+  scrollBehavior,
   shortcutForPage,
   isInteractionBlocked,
 } from "../lib/navigationInteractions";
@@ -75,7 +76,6 @@ function CategoryIcon({ id, size }: { id: NavItem["id"]; size: number }) {
 
 interface SidebarProps {
   page: Page;
-  onPrefetch: (page: Page) => void;
   onOpenPalette: () => void;
   onOpenShortcuts: () => void;
   themeMode: ThemeMode;
@@ -85,9 +85,15 @@ interface SidebarProps {
 }
 
 export default function Sidebar(p: SidebarProps) {
-  const [collapsed, setCollapsed] = useState(
-    () => readLocalStorage("sidebar-collapsed") === "1",
-  );
+  const [preference, setPreference] = useState(() => readLocalStorage("sidebar-collapsed"));
+  const [compact, setCompact] = useState(() => window.matchMedia("(max-width: 1023px)").matches);
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 1023px)");
+    const sync = () => setCompact(media.matches);
+    media.addEventListener("change", sync);
+    return () => media.removeEventListener("change", sync);
+  }, []);
+  const collapsed = preference === null ? compact : preference === "1";
   const [moreOpen, setMoreOpen] = useState(false);
   const moreTrigger = useRef<HTMLButtonElement>(null);
   const afterClose = useRef<"ai" | "palette" | null>(null);
@@ -151,14 +157,11 @@ export default function Sidebar(p: SidebarProps) {
     event.preventDefault();
     links[next]?.focus();
   };
-  const toggle = useCallback(
-    () =>
-      setCollapsed((value) => {
-        writeLocalStorage("sidebar-collapsed", value ? "0" : "1");
-        return !value;
-      }),
-    [],
-  );
+  const toggle = useCallback(() => {
+    const next = collapsed ? "0" : "1";
+    setPreference(next);
+    writeLocalStorage("sidebar-collapsed", next);
+  }, [collapsed]);
   const mac =
     typeof navigator !== "undefined" &&
     /Mac|iPhone|iPad/.test(navigator.platform);
@@ -207,16 +210,25 @@ export default function Sidebar(p: SidebarProps) {
       key={item.id}
       to={`/${item.id}` as never}
       search={{} as never}
+      preloadDelay={120}
       onPointerEnter={(event) => {
-        p.onPrefetch(item.id);
         if (!mobile && event.pointerType !== "touch")
           showHint(event.currentTarget, item);
       }}
       onPointerLeave={hideHint}
       onBlur={hideHint}
-      onClick={hideHint}
+      onClick={(event) => {
+        hideHint();
+        if (!mobile || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey ||
+            location.pathname !== `/${item.id}`) return;
+        const main = document.getElementById("main-content");
+        // 再点当前列表回到筛选栏，保留日期、关键词和未完成的操作。
+        if (main && main.scrollTop > 0) {
+          event.preventDefault();
+          main.scrollTo({ top: 0, behavior: scrollBehavior() });
+        }
+      }}
       onFocus={(event) => {
-        p.onPrefetch(item.id);
         if (!mobile) showHint(event.currentTarget, item, true);
       }}
       onKeyDown={mobile ? undefined : navigateWithKeys}
@@ -442,8 +454,10 @@ export default function Sidebar(p: SidebarProps) {
               <button onClick={() => { afterClose.current = "palette"; setMoreOpen(false); }}>
                 <Command size={19} /><span>快速跳转</span><ChevronRight size={16} />
               </button>
-              <button onClick={() => { afterClose.current = "ai"; setMoreOpen(false); }}><Sparkles size={19}/><span>AI 用量与任务{p.aiRunning && " · 进行中"}</span><ChevronRight size={16}/></button>
-              <button onClick={() => { document.getElementById("main-content")?.scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }); setMoreOpen(false); }}><ArrowUp size={19}/><span>回到顶部</span></button>
+              {p.aiRunning && <button onClick={() => { afterClose.current = "ai"; setMoreOpen(false); }}>
+                <Sparkles size={19}/><span>AI 用量与任务</span><span aria-hidden="true">进行中</span><ChevronRight size={16}/>
+              </button>}
+              <button onClick={() => { document.getElementById("main-content")?.scrollTo({ top: 0, behavior: scrollBehavior() }); setMoreOpen(false); }}><ArrowUp size={19}/><span>回到顶部</span></button>
             </div>
             {themeSelector}
           </Dialog.Content>

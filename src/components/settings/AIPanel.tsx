@@ -1,11 +1,11 @@
 import { Checkbox } from "../ui/checkbox";
 import { type ReactNode, useEffect, useState } from "react";
 import { CheckCircle2, CircleAlert, Eye, EyeOff } from "lucide-react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconButton } from "../ui/button";
 import * as api from "../../lib/api";
-import { useConfirmDialog } from "../ui/Feedback";
-import AIRoutingPanel from "./AIRoutingPanel";
+import { InlineError, LoadingState, useConfirmDialog } from "../ui/Feedback";
+
 import { Card, Input, PrimaryBtn, SecondaryBtn, SectionTitle, SettingsDisclosure, StatusBox, type Tone, TextArea } from "./shared";
 
 type AIForm = {
@@ -45,6 +45,13 @@ export default function AIPanel({ onDirtyChange }: { onDirtyChange?: (dirty: boo
   const [configSaving, setConfigSaving] = useState(false);
   const [validationError, setValidationError] = useState("");
   const [routingMounted, setRoutingMounted] = useState(false);
+  const routing = useQuery({
+    queryKey: ["settingsModule", "routing"],
+    queryFn: () => import("./AIRoutingPanel"),
+    enabled: routingMounted,
+    staleTime: Infinity,
+  });
+  const AIRoutingPanel = routing.data?.default;
   const [routingDirty, setRoutingDirty] = useState(false);
   const { confirm, dialog } = useConfirmDialog();
 
@@ -331,7 +338,9 @@ export default function AIPanel({ onDirtyChange }: { onDirtyChange?: (dirty: boo
         description="为每日总结、知识提取和周期回顾指定模型。"
         onToggle={event => { if (event.currentTarget.open) setRoutingMounted(true); }}
       >
-        {routingMounted && <AIRoutingPanel
+        {routingMounted && routing.isPending && <LoadingState label="正在打开模型档案…" rows={2} />}
+        {routingMounted && routing.isError && <InlineError message="无法打开模型档案。" onRetry={() => void routing.refetch()} retrying={routing.isFetching} />}
+        {routingMounted && AIRoutingPanel && <AIRoutingPanel
           onSaved={() => void queryClient.invalidateQueries({ queryKey: ["runtimeHealth"] })}
           onDirtyChange={setRoutingDirty}
         />}

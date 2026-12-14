@@ -1,10 +1,9 @@
 import { useMobileLayout } from "../lib/useMobileLayout";
-import { Coverage, MoodChart, RecordMetrics, WritingTrend } from "./RecordCharts";
+import { Coverage, MoodChart, RecordMetrics } from "./RecordCharts";
 import { recordStats } from "../lib/recordStats";
 import { Textarea } from "./ui/reading-surface";
 import WeeklyReuse from "./knowledge/WeeklyReuse";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { ReactNode } from "react";
 import MonthPicker from "./workspace/MonthPicker";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
@@ -33,12 +32,11 @@ import {
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import * as api from "../lib/api";
+import { invalidateReviewQueries } from "../lib/reviewQueries";
 import type {
   MonthDayStats,
   Review,
   ReviewKind,
-  StatsOverview,
-  WeekReview,
 } from "../lib/api";
 import type { Page } from "../App";
 import { reviewPreview } from "../lib/reviewContent";
@@ -48,82 +46,12 @@ import {
   upsertReviewVersion,
 } from "../lib/reviewGeneration";
 import type { ReviewGenerationStep } from "../lib/reviewGeneration";
-import { loadStatsSnapshot } from "../lib/statsSnapshot";
+import { statsQueries } from "../lib/statsSnapshot";
 import { ReviewStatusPill } from "./reviews/ReviewShared";
 import DatePickerPopover from "./ui/date-picker";
 import { toast } from "sonner";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import "./stats.css";
-
-function ChartTooltip({
-  active,
-  payload,
-  label,
-  unit,
-}: {
-  active?: boolean;
-  payload?: Array<{ value?: number | string; name?: string; color?: string }>;
-  label?: string | number;
-  unit: string;
-}) {
-  const date = active && typeof label === "string" ? label : null;
-  const series = payload?.[0];
-  if (!date || !series) return null;
-  return (
-    <div className="ui-modal-surface stats-tooltip" role="status">
-      <time dateTime={date}>{formatDateLabel(date)}</time>
-      <div><span>{series.name}</span><strong>{series.value?.toLocaleString()} {unit}</strong></div>
-    </div>
-  );
-}
-
-function ReviewChart({ data }: { data: api.DailyReviewCount[] }) {
-  const label = "评分次数";
-  return (
-    <div className="stats-chart">
-      <div className="stats-chart-plot">
-        <ResponsiveContainer width="100%" height="100%">
-          <BarChart
-            data={data}
-            title={label}
-            accessibilityLayer
-            margin={{ top: 8, right: 0, bottom: 0, left: 0 }}
-          >
-            <CartesianGrid vertical={false} stroke="var(--ui-border)" strokeDasharray="3 4" />
-            <XAxis dataKey="date" hide />
-            <YAxis
-              width={34}
-              tickCount={4}
-              allowDecimals={false}
-              axisLine={false}
-              tickLine={false}
-              tick={{ fill: "var(--ui-text-muted)", fontSize: 10 }}
-              tickFormatter={(value: number) => chartNumber.format(value)}
-            />
-            <Tooltip
-              content={<ChartTooltip unit="次" />}
-              cursor={{ fill: "var(--ui-surface-selected)", radius: 4 }}
-              isAnimationActive={false}
-            />
-            <Bar
-              dataKey="count"
-              name={label}
-              fill="var(--ui-accent-solid)"
-              activeBar={{ fill: "var(--ui-accent-solid)" }}
-              radius={[4, 4, 0, 0]}
-              maxBarSize={36}
-              isAnimationActive={false}
-            />
-          </BarChart>
-        </ResponsiveContainer>
-      </div>
-      <div className="stats-chart-axis" aria-hidden="true">
-        <span>{formatMonthDay(data[0]?.date || "")}</span>
-        <span>{formatMonthDay(data.at(-1)?.date || "")}</span>
-      </div>
-    </div>
-  );
-}
 
 function formatDate(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -204,7 +132,7 @@ function parseMonthParam(value?: string) {
 }
 
 const weekdays = ["日", "一", "二", "三", "四", "五", "六"];
-const chartNumber = new Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 1 });
+const emptyDays: MonthDayStats[] = [];
 const exemptionReasons = ["休息", "放假", "请假", "生病", "出差", "其他"];
 const statsViews = [
   { key: "records", label: "记录概览", icon: CalendarRange },
@@ -288,15 +216,7 @@ export default function StatsPage({
     initialMonthParts?.month ?? now.getMonth() + 1,
   );
   const lastInitialMonth = useRef(initialMonth);
-  const [overview, setOverview] = useState<StatsOverview | null>(null);
-  const [days, setDays] = useState<MonthDayStats[]>([]);
-  const [reviewStats, setReviewStats] =
-    useState<api.ReviewStatsResponse | null>(null);
-  const [heatmap, setHeatmap] = useState<api.DailyReviewCount[]>([]);
-  const [heatmapLoaded, setHeatmapLoaded] = useState(false);
-  const [weekReview, setWeekReview] = useState<WeekReview | null>(null);
-  const [weeklyReviews, setWeeklyReviews] = useState<Review[]>([]);
-  const [monthlyReviews, setMonthlyReviews] = useState<Review[]>([]);
+  const queryClient = useQueryClient();
   const [reviewWeekDate, setReviewWeekDate] = useState(() =>
     initialMonthParts && !initialIsCurrentMonth
       ? `${initialMonthParts.year}-${String(initialMonthParts.month).padStart(2, "0")}-15`
@@ -317,15 +237,9 @@ export default function StatsPage({
   const [savingExemption, setSavingExemption] = useState(false);
   const calendarDialogOpener = useRef<HTMLButtonElement | null>(null);
   const pendingExemption = useRef<MonthDayStats | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [reviewStatsError, setReviewStatsError] = useState("");
-  const [heatmapError, setHeatmapError] = useState("");
-  const loadRevision = useRef(0);
   const generationInFlight = useRef(false);
-  const loadedMonthKey = useRef<string | null>(null);
-  const loadedWeekDate = useRef<string | null>(null);
   const knowledgeSummaryQuery = useQuery({
+    enabled: statsTab === "knowledge",
     queryKey: api.knowledgeQueryKeys.summary(),
     queryFn: ({ signal }) => api.getKnowledgeSummary("", { signal }),
     staleTime: 30_000,
@@ -342,13 +256,61 @@ export default function StatsPage({
   });
   generationAnchors.current = { weekly: reviewWeekDate, monthly: bounds.first };
   const selectedMonthKey = `${year}-${String(month).padStart(2, "0")}`;
-  const monthDataChanged = loadedMonthKey.current !== selectedMonthKey;
-  const weekReady = Boolean(
-    weekReview && loadedWeekDate.current === reviewWeekDate,
-  );
-  const coreLoading =
-    (loading && !overview) || (monthDataChanged && Boolean(overview));
-  const coreError = !overview && !loading && Boolean(error);
+  const queries = statsQueries({
+    year, month, monthFrom: bounds.first, monthTo: bounds.last,
+    weekDate: reviewWeekDate, weekFrom: selectedWeekBounds.first, weekTo: selectedWeekBounds.last,
+  });
+  const recordsActive = statsTab === "records";
+  const generationActive = statsTab === "generate";
+  const monthQuery = useQuery({ ...queries.records, enabled: recordsActive });
+  const weekQuery = useQuery({ ...queries.week, enabled: generationActive });
+  const weeklyQuery = useQuery({ ...queries.weekly, enabled: generationActive });
+  const monthlyQuery = useQuery({ ...queries.monthly, enabled: generationActive });
+  const overview = monthQuery.data?.overview;
+  const days = monthQuery.data?.days ?? emptyDays;
+  const weekReview = weekQuery.data;
+  const weekReady = Boolean(weekReview);
+  const weeklyReviews = weeklyQuery.data ?? [];
+  const monthlyReviews = monthlyQuery.data ?? [];
+  const error = recordsActive && monthQuery.error ? api.getErrorMessage(monthQuery.error) : "";
+  const coreLoading = recordsActive && monthQuery.isPending;
+  const coreError = recordsActive && !overview && monthQuery.isError;
+  const loadStats = () => queryClient.invalidateQueries({ queryKey: ["recordStats"] });
+  useEffect(() => { setReviewError(""); }, [reviewWeekDate, selectedMonthKey]);
+
+  const memoryActive = statsTab === "memory";
+  const charts = useQuery({
+    queryKey: ["interactiveCharts"],
+    queryFn: () => import("./InteractiveCharts"),
+    enabled: recordsActive || memoryActive,
+    staleTime: Infinity,
+  });
+  const chartPlaceholder = charts.isError
+    ? <InlineError message="图表资源暂时无法读取。" onRetry={() => void charts.refetch()} />
+    : <LoadingState label="正在加载图表…" rows={2} />;
+  const snapshot = useQuery({
+    queryKey: ["reviewOverviewStats", "snapshot", 365],
+    queryFn: ({ signal }) => api.getReviewStatsSnapshot(365, { signal }),
+    enabled: memoryActive,
+  });
+  // Older services may only offer the two independent endpoints.
+  const useLegacyEndpoints = memoryActive && snapshot.isError && !snapshot.data;
+  const legacyStats = useQuery({
+    queryKey: ["reviewOverviewStats"],
+    queryFn: ({ signal }) => api.getReviewStats({ signal }),
+    enabled: useLegacyEndpoints,
+  });
+  const legacyHeatmap = useQuery({
+    queryKey: ["reviewOverviewStats", "heatmap", 365],
+    queryFn: ({ signal }) => api.getReviewHeatmap(365, { signal }),
+    enabled: useLegacyEndpoints,
+  });
+  const loadMemoryStats = () => void snapshot.refetch();
+  const reviewStats = snapshot.data?.stats ?? (useLegacyEndpoints ? legacyStats.data : undefined);
+  const reviewStatsError = useLegacyEndpoints && legacyStats.error ? api.getErrorMessage(legacyStats.error) : "";
+  const heatmap = snapshot.data?.heatmap ?? legacyHeatmap.data ?? [];
+  const heatmapLoaded = !!snapshot.data || legacyHeatmap.isSuccess;
+  const heatmapError = useLegacyEndpoints && legacyHeatmap.error ? api.getErrorMessage(legacyHeatmap.error) : "";
   const today = todayDate();
   const selectedWeeklyReview = chooseCurrentReview(weeklyReviews);
   const selectedMonthlyReview = chooseCurrentReview(monthlyReviews);
@@ -376,78 +338,6 @@ export default function StatsPage({
       ...Array.from({ length: trailingCount }, () => null),
     ];
   }, [bounds.offset, days]);
-
-  const loadStats = useCallback(
-    async (showLoading = true) => {
-      const revision = ++loadRevision.current;
-      const monthKey = `${year}-${String(month).padStart(2, "0")}`;
-      const monthChanged = loadedMonthKey.current !== monthKey;
-      const weekChanged = loadedWeekDate.current !== reviewWeekDate;
-      if (showLoading) setLoading(true);
-      setError("");
-      setReviewError("");
-      if (showLoading && monthChanged) {
-        setOverview(null);
-        setDays([]);
-        setMonthlyReviews([]);
-      }
-      if (showLoading && weekChanged) {
-        setWeekReview(null);
-        setWeeklyReviews([]);
-      }
-      try {
-        const snapshot = await loadStatsSnapshot(api, {
-          year,
-          month,
-          monthFrom: bounds.first,
-          monthTo: bounds.last,
-          weekDate: reviewWeekDate,
-          weekFrom: selectedWeekBounds.first,
-          weekTo: selectedWeekBounds.last,
-        });
-        if (revision !== loadRevision.current) return;
-        setOverview(snapshot.overview);
-        setDays(snapshot.days);
-        setWeekReview(snapshot.week);
-        setWeeklyReviews(snapshot.weeklyReviews);
-        setMonthlyReviews(snapshot.monthlyReviews);
-        loadedMonthKey.current = monthKey;
-        loadedWeekDate.current = reviewWeekDate;
-
-        if (snapshot.reviewError) {
-          const reviewLoadError = snapshot.reviewError;
-          if (
-            reviewLoadError instanceof api.ApiError &&
-            reviewLoadError.status === 404
-          ) {
-            setReviewError(
-              "AI 复盘接口不存在：服务端可能还在运行旧版本。基础统计仍可使用，请更新并重启服务端。",
-            );
-          } else {
-            setReviewError(api.getErrorMessage(reviewLoadError));
-          }
-        }
-      } catch (e: any) {
-        if (revision !== loadRevision.current) return;
-        setError(api.getErrorMessage(e) || "加载统计失败");
-      } finally {
-        if (showLoading && revision === loadRevision.current) setLoading(false);
-      }
-    },
-    [
-      bounds.first,
-      bounds.last,
-      selectedWeekBounds.first,
-      selectedWeekBounds.last,
-      year,
-      month,
-      reviewWeekDate,
-    ],
-  );
-
-  useEffect(() => {
-    loadStats();
-  }, [loadStats]);
 
   useEffect(() => {
     if (initialMonth === lastInitialMonth.current) return;
@@ -488,10 +378,10 @@ export default function StatsPage({
     setExemptionError("");
   };
 
-  const openDayActions = (day: MonthDayStats, origin: HTMLButtonElement) => {
+  const openDayActions = useCallback((day: MonthDayStats, origin: HTMLButtonElement) => {
     calendarDialogOpener.current = origin;
     setDayActionTarget(day);
-  };
+  }, []);
 
   const restoreCalendarFocus = (event: Event) => {
     const trigger = calendarDialogOpener.current;
@@ -525,7 +415,7 @@ export default function StatsPage({
       });
       toast.success(`${exemptionTarget.date} 已设置为「${reason}」`);
       setExemptionTarget(null);
-      await loadStats(false);
+      await loadStats();
     } catch (e: any) {
       const message = e.message || "保存日期状态失败";
       setExemptionError(message);
@@ -543,7 +433,7 @@ export default function StatsPage({
       await api.deleteDayExemption(exemptionTarget.date);
       toast.success(`${exemptionTarget.date} 已恢复为普通日期`);
       setExemptionTarget(null);
-      await loadStats(false);
+      await loadStats();
     } catch (e: any) {
       const message = e.message || "清除日期状态失败";
       setExemptionError(message);
@@ -573,50 +463,6 @@ export default function StatsPage({
     };
   }, []);
 
-  // 统计快照一次读取统计和热力图；旧服务端或请求失败时保留原有独立降级路径。
-  const loadMemoryStats = useCallback(() => {
-    setReviewStatsError("");
-    setHeatmapError("");
-    const loadLegacy = () => {
-      api
-        .getReviewStats()
-        .then((stats) => {
-          if (mountedRef.current) setReviewStats(stats);
-        })
-        .catch((e) => {
-          if (!mountedRef.current) return;
-          setReviewStats(null);
-          setReviewStatsError(api.getErrorMessage(e) || "复习统计暂时不可用");
-        });
-      api
-        .getReviewHeatmap(365)
-        .then((data) => {
-          if (!mountedRef.current) return;
-          setHeatmap(data);
-          setHeatmapLoaded(true);
-        })
-        .catch((e) => {
-          if (!mountedRef.current) return;
-          setHeatmap([]);
-          setHeatmapLoaded(true);
-          setHeatmapError(api.getErrorMessage(e) || "复习热力图暂时不可用");
-        });
-    };
-    api
-      .getReviewStatsSnapshot(365)
-      .then(({ stats, heatmap: data }) => {
-        if (!mountedRef.current) return;
-        setReviewStats(stats);
-        setHeatmap(data);
-        setHeatmapLoaded(true);
-      })
-      .catch(() => {
-        if (mountedRef.current) loadLegacy();
-      });
-  }, []);
-
-  useEffect(loadMemoryStats, [loadMemoryStats]);
-
   const generateAiReview = async (kind: ReviewKind) => {
     if (!mountedRef.current || generationInFlight.current) return;
     generationInFlight.current = true;
@@ -632,11 +478,10 @@ export default function StatsPage({
         setGenerationStep,
       );
       if (!generated) return;
-      if (kind === "weekly") {
-        setWeeklyReviews((reviews) => upsertReviewVersion(reviews, generated));
-      } else {
-        setMonthlyReviews((reviews) => upsertReviewVersion(reviews, generated));
-      }
+      const { queryKey } = queries[kind];
+      await queryClient.cancelQueries({ queryKey });
+      queryClient.setQueryData(queryKey, reviews => upsertReviewVersion(reviews ?? [], generated));
+      void invalidateReviewQueries(queryClient);
     } catch (e) {
       const message = api.getErrorMessage(e);
       setReviewError(message);
@@ -649,6 +494,16 @@ export default function StatsPage({
       }
     }
   };
+
+  const writingCharts = overview && (
+    <>
+      {charts.data
+        ? <charts.data.WritingTrend key={selectedMonthKey} month={records} average={overview.avg_words}
+            onHighlight={setChartDate} onOpen={openDayActions} />
+        : <section className="stats-panel stats-trend stats-chart-placeholder">{chartPlaceholder}</section>}
+      <Coverage counts={records.counts} />
+    </>
+  );
 
   return (
     <div className="ft-page ft-stats">
@@ -705,9 +560,7 @@ export default function StatsPage({
               {statsTab === "records" && overview && (
                 <div className="stats-records stats-grid">
                   <RecordMetrics overview={overview} trend={records.trend} />
-                  <WritingTrend key={selectedMonthKey} month={records} average={overview.avg_words}
-                    onHighlight={setChartDate} onOpen={openDayActions} />
-                  <Coverage counts={records.counts} />
+                  {!mobile && writingCharts}
                   <section className="stats-panel stats-calendar" aria-labelledby="stats-calendar-title">
                     <header className="stats-heading">
                       <h2 id="stats-calendar-title">记录月历</h2>
@@ -743,6 +596,7 @@ export default function StatsPage({
                       <span><i />未记录</span>
                     </footer>
                   </section>
+                  {mobile && writingCharts}
                   <MoodChart counts={overview.mood_counts} />
                   <section className="stats-panel stats-review-entry" aria-labelledby="stats-review-entry-title">
                     <h2 id="stats-review-entry-title"><Sparkles size={17} strokeWidth={1.75} aria-hidden="true" />周期回顾</h2>
@@ -758,7 +612,12 @@ export default function StatsPage({
 
               {statsTab === "memory" && (
                 <>
-                  {reviewStatsError ? (
+                  {snapshot.isRefetchError && (
+                    <InlineError message="复习统计刷新失败，当前显示上次读取的结果。" onRetry={loadMemoryStats} />
+                  )}
+                  {reviewStatsError && reviewStats && <InlineError
+                    message="复习统计刷新失败，当前显示上次读取的结果。" onRetry={loadMemoryStats} />}
+                  {reviewStatsError && !reviewStats ? (
                     <InlineError message={reviewStatsError} onRetry={loadMemoryStats} />
                   ) : !reviewStats ? (
                     <LoadingState label="正在读取复习统计…" rows={2} />
@@ -785,7 +644,7 @@ export default function StatsPage({
                       <section className="stats-panel stats-activity" aria-labelledby="stats-activity-title">
                         <h2 id="stats-activity-title">近 30 天复习</h2>
                         {hasReviewActivity ? (
-                          <ReviewChart data={reviewStats.daily} />
+                          charts.data ? <charts.data.ReviewChart data={reviewStats.daily} /> : chartPlaceholder
                         ) : (
                           <p className="stats-empty">
                             {hasMemoryReviewData ? "近 30 天暂无记忆复习。" : "开始复习后即可查看趋势。"}
@@ -901,6 +760,9 @@ export default function StatsPage({
                     </Button>
                   </header>
                   <InlineError message={reviewError} />
+                  {weekQuery.isError && <InlineError
+                    message={(weekReview ? "当前显示上次读取的周记录。" : "本周记录读取失败。") + api.getErrorMessage(weekQuery.error)}
+                    onRetry={() => void weekQuery.refetch()} retrying={weekQuery.isFetching} />}
                   <div className="stats-generation stats-grid">
                     <ReviewPanel
                       title="周复盘"
@@ -916,7 +778,10 @@ export default function StatsPage({
                       }
                       sourceSummary={weekReady && weekReview
                         ? `${weekReview.days_written} 天记录 · ${weekReview.total_words.toLocaleString()} 字`
-                        : reviewError ? "本周记录暂不可用" : "正在读取本周记录…"}
+                        : weekQuery.isError ? "本周记录暂不可用" : "正在读取本周记录…"}
+                      versionsLoading={weeklyQuery.isPending}
+                      versionsError={weeklyQuery.isError}
+                      onRetryVersions={() => void weeklyQuery.refetch()}
                       reviews={weeklyReviews}
                       selectedReview={selectedWeeklyReview}
                       generating={generatingKind === "weekly"}
@@ -929,6 +794,9 @@ export default function StatsPage({
                       kind="monthly"
                       periodLabel={formatMonthLabel(year, month)}
                       sourceSummary="优先使用已确认的周复盘，并补充未覆盖的记录。"
+                      versionsLoading={monthlyQuery.isPending}
+                      versionsError={monthlyQuery.isError}
+                      onRetryVersions={() => void monthlyQuery.refetch()}
                       reviews={monthlyReviews}
                       selectedReview={selectedMonthlyReview}
                       generating={generatingKind === "monthly"}
@@ -1145,44 +1013,79 @@ export default function StatsPage({
 
 
 function ReviewHeatmap({ days }: { days: api.DailyReviewCount[] }) {
-  const [selected, setSelected] = useState<api.DailyReviewCount>();
-  const latest = days[days.length - 1];
-  const active = selected ?? latest;
+  const [selected, setSelected] = useState<string>();
+  const latest = days.length - 1;
+  const match = selected ? days.findIndex(day => day.date === selected) : -1;
+  const index = match < 0 ? latest : match;
+  const active = days[index];
   const offset = (new Date(days[0].date + "T12:00:00").getDay() + 6) % 7;
-  const max = Math.max(...days.map(day => day.count));
   const scroller = useRef<HTMLDivElement>(null);
+  const position = (i: number) => ({
+    gridColumn: Math.floor((i + offset) / 7) + 1,
+    gridRow: (i + offset) % 7 + 1,
+  });
+  const cells = useMemo(() => {
+    const max = Math.max(1, ...days.map(day => day.count));
+    return days.map((day, i) => {
+      const cell = position(i);
+      return <span key={day.date} data-day={day.date}
+        data-month={cell.gridRow === 1 && Number(day.date.slice(-2)) <= 7 && i < days.length - 10
+          ? Number(day.date.slice(5, 7)) + "月" : undefined}
+        style={{
+          ...cell,
+          background: day.count
+            ? `color-mix(in srgb, var(--stats-ink) ${20 + 80 * day.count / max}%, var(--ui-surface-inset))`
+            : undefined,
+        }}
+      />;
+    });
+  }, [days, offset]);
   useEffect(() => {
     const element = scroller.current;
     if (element) element.scrollLeft = element.scrollWidth;
-  }, [latest.date]);
+  }, [days[latest].date]);
+  const move = (next: number) => {
+    const day = days[Math.max(0, Math.min(next, latest))];
+    setSelected(day.date);
+    const cell = scroller.current?.querySelector<HTMLElement>(`[data-day="${CSS.escape(day.date)}"]`);
+    cell?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  };
+  const label = `${formatDateLabel(active.date)} · 评分 ${active.count} 次`;
   return (
     <div>
-      <div className="stats-heatmap-scroll" ref={scroller} role="region" aria-label="每日复习次数" tabIndex={0}>
-        <div className="stats-heatmap-cells" role="list">
-          {days.map((day, i) => {
-            const column = Math.floor((i + offset) / 7) + 1;
-            const row = (i + offset) % 7 + 1;
-            return (
-              <span key={day.date} role="listitem"
-                aria-label={`${formatDateLabel(day.date)}，${day.count} 次`}
-                data-month={row === 1 && Number(day.date.slice(-2)) <= 7 && i < days.length - 10
-                  ? Number(day.date.slice(5, 7)) + "月" : undefined}
-                data-active={active.date === day.date || undefined}
-                onPointerEnter={() => setSelected(day)}
-                onClick={() => setSelected(day)}
-                style={{
-                  gridColumn: column,
-                  gridRow: row,
-                  background: day.count
-                    ? `color-mix(in srgb, var(--stats-ink) ${20 + 80 * day.count / max}%, var(--ui-surface-inset))`
-                    : undefined,
-                }}
-              />
-            );
-          })}
+      <div className="stats-heatmap-scroll" ref={scroller} role="slider" aria-label="每日复习次数"
+        aria-valuemin={1} aria-valuemax={days.length} aria-valuenow={index + 1} aria-valuetext={label}
+        tabIndex={0} onKeyDown={event => {
+          const target = new Map([
+            ["ArrowLeft", index - 7], ["ArrowRight", index + 7],
+            ["ArrowUp", index - 1], ["ArrowDown", index + 1],
+            ["Home", 0], ["End", latest],
+          ]).get(event.key);
+          if (target == null || event.altKey || event.metaKey || event.ctrlKey) return;
+          event.preventDefault();
+          move(target);
+        }}>
+        <div className="stats-heatmap-cells" aria-hidden="true"
+          onPointerOver={event => {
+            if (event.pointerType === "mouse" && event.target instanceof HTMLElement && event.target.dataset.day)
+              setSelected(event.target.dataset.day);
+          }}
+          onClick={event => {
+            if (event.target instanceof HTMLElement && event.target.dataset.day) setSelected(event.target.dataset.day);
+          }}>
+          {cells}
+          <i className="stats-heatmap-cursor" style={position(index)} />
         </div>
       </div>
-      <p className="stats-caption">{formatDateLabel(active.date)} · 评分 {active.count} 次</p>
+      <div className="stats-heatmap-selection">
+        <IconButton variant="ghost" label="前一天的复习次数" onClick={() => move(index - 1)} disabled={!index}>
+          <ChevronLeft size={16} />
+        </IconButton>
+        <p className="stats-caption" aria-live="polite">{label}</p>
+        <IconButton variant="ghost" label="后一天的复习次数" onClick={() => move(index + 1)} disabled={index === latest}>
+          <ChevronRight size={16} />
+        </IconButton>
+      </div>
     </div>
   );
 }
@@ -1378,6 +1281,9 @@ function ReviewPanel({
   sourceSummary,
   reviews,
   selectedReview,
+  versionsLoading,
+  versionsError,
+  onRetryVersions,
   generating,
   generationDisabled,
   generationStep,
@@ -1390,6 +1296,9 @@ function ReviewPanel({
   sourceSummary: string;
   reviews: Review[];
   selectedReview: Review | null;
+  versionsLoading: boolean;
+  versionsError: boolean;
+  onRetryVersions: () => void;
   generating: boolean;
   generationDisabled: boolean;
   generationStep: ReviewGenerationStep;
@@ -1407,7 +1316,10 @@ function ReviewPanel({
         <p>{sourceSummary}</p>
       </div>
       <div className="stats-review-preview">
-        {selectedReview ? (
+        {versionsError && <InlineError
+          message={selectedReview ? "版本刷新失败，显示上次读取的结果。" : title + "版本读取失败。"}
+          onRetry={onRetryVersions} />}
+        {versionsLoading ? <p className="stats-empty" role="status">正在读取复盘版本…</p> : selectedReview ? (
           <>
             <div className="stats-heading">
               <h4>{selectedReview.title}</h4>
@@ -1416,12 +1328,12 @@ function ReviewPanel({
             <span className="stats-caption">当前版本 v{selectedReview.version} · 共 {reviews.length} 版</span>
             <p>{reviewPreview(selectedReview.kind, selectedReview.title, selectedReview.content, 360)}</p>
           </>
-        ) : (
+        ) : !versionsError && (
           <p className="stats-empty">{reviews.length ? "历史版本可在复盘库查看。" : "这个周期还没有 AI 复盘。"}</p>
         )}
       </div>
       <div className="stats-actions">
-        <Button variant="primary" loading={generating} disabled={generationDisabled} onClick={onGenerate}>
+        <Button variant="primary" loading={generating} disabled={generationDisabled || versionsLoading} onClick={onGenerate}>
           {!generating && <Sparkles size={16} strokeWidth={1.75} aria-hidden="true" />}
           {generating ? "生成中…" : kind === "weekly" ? "AI 周复盘" : "AI 月复盘"}
         </Button>

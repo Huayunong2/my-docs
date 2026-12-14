@@ -1,13 +1,16 @@
+import { VersionList } from "./RecordVersions";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type MouseEvent,
 } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useWideLayout } from "../lib/useWideLayout";
+import { loadMarkdown } from "./workspace/DeferredMarkdown";
 import { Button, IconButton } from "./ui/button";
 import "./journal.css";
 import { Link } from "@tanstack/react-router";
@@ -35,6 +38,9 @@ import {
 import { toast } from "sonner";
 import * as api from "../lib/api";
 import type { Article, ArticleSummary, ArchiveMonth } from "../lib/api";
+import { useMobileLayout } from "../lib/useMobileLayout";
+import { useReadingScroll } from "../lib/useReadingScroll";
+import { articleDetailQuery, invalidateArticleQueries } from "../lib/articleQueries";
 import { offerArticleUndo } from "../lib/articleUndo";
 import ArticleDetail from "./ArticleDetail";
 import { InlineError, useConfirmDialog } from "./ui/Feedback";
@@ -42,6 +48,7 @@ import DatePickerPopover from "./ui/date-picker";
 import {
   Select,
   SelectContent,
+  SelectField,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -61,8 +68,6 @@ interface HistoryPageProps {
   onWikiLink?: (term: string) => void;
 }
 
-type DetailStatus = "idle" | "loading" | "ready" | "error";
-
 export default function HistoryPage({
   onEditDate,
   initialView = "timeline",
@@ -72,248 +77,121 @@ export default function HistoryPage({
   activeTag = "",
   onWikiLink,
 }: HistoryPageProps) {
-  const [view, setView] = useState<HistoryView>(initialView);
-  const [articles, setArticles] = useState<ArticleSummary[]>([]);
-  const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(1);
-  const [hasMore, setHasMore] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [failedPage, setFailedPage] = useState<number | null>(null);
-  const [months, setMonths] = useState<ArchiveMonth[]>([]);
-  const [selectedMonth, setSelectedMonth] = useState(initialMonth || "");
+  const view = initialView;
+  const [changingId, setChangingId] = useState<string | null>(null);
   const [jumpDate, setJumpDate] = useState(() => formatDate(new Date()));
   const [dateLookupLoading, setDateLookupLoading] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [detail, setDetail] = useState<Article | null>(null);
-  const [detailStatus, setDetailStatus] = useState<DetailStatus>("idle");
-  const [detailError, setDetailError] = useState("");
-  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const openRecord = useRef(selectedId);
+  useLayoutEffect(() => { openRecord.current = selectedId; }, [selectedId]);
   const [focused, setFocused] = useState(false);
   const focusTrigger = useRef<HTMLElement | null>(null);
   const focusScrollTop = useRef(0);
-  const viewRef = useRef(view);
-  const pageRef = useRef(page);
-  const selectedMonthRef = useRef(selectedMonth);
-  viewRef.current = view;
-  pageRef.current = page;
-  selectedMonthRef.current = selectedMonth;
   const detailTriggerRef = useRef<HTMLElement | null>(null);
-  const detailRequestRef = useRef(0);
-  const listRequestRef = useRef(0);
-  const closeTimerRef = useRef<number | null>(null);
   const { confirm, dialog } = useConfirmDialog();
 
   const wide = useWideLayout();
   const client = useQueryClient();
-  const scroll = useRef<HTMLDivElement>(null);
-  const lookup = useRef(0);
+  const mobile = useMobileLayout();
+  const lookup = useRef<AbortController | null>(null);
   const today = formatDate(new Date());
-  const [browseMonth, setBrowseMonth] = useState(today.slice(0, 7));
-  const calendarMonth = view === "month" ? selectedMonth : browseMonth;
-  const monthQuery = useQuery({
-    queryKey: ["journalMonth", api.getServerUrl(), browseMonth],
-    queryFn: () => api.getArticlesByMonth(Number(browseMonth.slice(0, 4)), Number(browseMonth.slice(5))),
-    enabled: wide && view === "timeline" && !selectedId,
-    staleTime: 15_000,
+  const server = api.getServerUrl();
+  const versions = useQuery({
+    queryKey: ["articleVersions", api.getServerUrl()],
+    queryFn: ({signal}) => api.listArticleVersions({signal}),
+    enabled: view === "trash", retry: false,
   });
-  const calendarRows = view === "month" ? articles : monthQuery.data ?? [];
+  const showVersions = view === "trash" && !!versions.data?.length;
+  const list = useInfiniteQuery({
+    queryKey: ["journalList", server, view],
+    queryFn: ({ pageParam, signal }) => view === "trash"
+      ? api.listArticleTrash(pageParam, PAGE_SIZE, { signal })
+      : api.listArticles(pageParam, PAGE_SIZE, { signal }),
+    enabled: view !== "month",
+    initialPageParam: 1,
+    getNextPageParam: (last, _pages, page) => last.has_more ? page + 1 : undefined,
+    staleTime: 30_000,
+  });
+  const timeline = useMemo(() => {
+    const rows = new Map<string, ArticleSummary>();
+    // A record may move across the page boundary when another client saves.
+    for (const page of list.data?.pages ?? []) {
+      for (const article of page.items) rows.set(article.id, article);
+    }
+    return [...rows.values()];
+  }, [list.data]);
+  const archive = useQuery({
+    queryKey: ["archiveMonths", server],
+    queryFn: ({signal}) => api.getArchiveMonths({signal}),
+    enabled: view === "month",
+    staleTime: 30_000,
+  });
+  const months = archive.data ?? [];
+  const selectedMonth = isValidMonth(initialMonth) && (!archive.data || months.some(m => monthKey(m) === initialMonth))
+    ? initialMonth : months.length ? monthKey(months[0]) : "";
+  const [browseMonth, setBrowseMonth] = useState("");
+  const calendarMonth = view === "month" ? selectedMonth
+    : browseMonth || timeline[0]?.date.slice(0, 7) || (list.isSuccess ? today.slice(0, 7) : "");
+  const monthQuery = useQuery({
+    queryKey: ["journalMonth", server, calendarMonth],
+    queryFn: ({ signal }) => api.getArticlesByMonth(Number(calendarMonth.slice(0, 4)), Number(calendarMonth.slice(5)), { signal }),
+    enabled: !!calendarMonth && (view === "month" || (wide && view === "timeline" && !selectedId)),
+    staleTime: 30_000,
+  });
+  const calendarRows = monthQuery.data ?? [];
+  const articles = view === "month" ? calendarRows : timeline;
+  const total = view === "month" ? articles.length : list.data?.pages.at(-1)?.total ?? 0;
+  const loading = view === "month" ? archive.isPending || (!!selectedMonth && monthQuery.isPending) : list.isPending;
+  const failed = view === "month" ? archive.error || (selectedMonth && monthQuery.error) : list.error;
+  const error = failed ? api.getErrorMessage(failed) : "";
+  const hasMore = view !== "month" && list.hasNextPage;
+  const scroll = useReadingScroll(
+    view === "month" ? [view, selectedMonth, activeTag].join(":") : view,
+    "journal:" + server, !loading, mobile,
+  );
+  const { rememberSelection, selected, ref: listRef } = scroll;
+  useEffect(() => {
+    if (!selected || loading || document.activeElement !== document.body) return;
+    listRef.current?.querySelector<HTMLButtonElement>(`[data-article-id="${CSS.escape(selected)}"]`)?.focus({ preventScroll: true });
+  }, [selected, loading, listRef]);
+
+  const detailQuery = useQuery(articleDetailQuery(selectedId));
+  const detail = detailQuery.data;
+  const detailStatus = detailQuery.isPending ? "loading" : detailQuery.isError ? "error" : "ready";
+  const detailError = detailQuery.isError ? api.getErrorMessage(detailQuery.error) : "";
+  const retryDetail = () => void detailQuery.refetch();
+  const mobileDetailOpen = !!selectedId && !wide;
   const groupedArticles = useMemo(() => groupArticlesByTime(
     view === "month" && activeTag ? articles.filter(a => a.tags.includes(activeTag)) : articles,
   ), [articles, view, activeTag]);
   const refreshArticles = useCallback(() => {
-    for (const key of [["journalMonth"], ["searchStart"], ["searchArticle"], ["knowledgeSearch", "articles"]])
-      void client.invalidateQueries({ queryKey: key });
+    void invalidateArticleQueries(client);
   }, [client]);
 
-  useEffect(() => {
-    setView(initialView);
-  }, [initialView]);
-
   const closeDetail = useCallback(() => {
-    detailRequestRef.current += 1;
-    setMobileDetailOpen(false);
     setFocused(false);
-    if (closeTimerRef.current !== null)
-      window.clearTimeout(closeTimerRef.current);
-    closeTimerRef.current = window.setTimeout(() => {
-      setSelectedId(null);
-      setDetail(null);
-      setDetailStatus("idle");
-      setDetailError("");
-      if (
-        detailTriggerRef.current &&
-        document.contains(detailTriggerRef.current)
-      ) {
-        detailTriggerRef.current.focus({preventScroll:true});
-      }
-      closeTimerRef.current = null;
-    }, 140);
-  }, []);
-
-  useEffect(
-    () => () => {
-      ++lookup.current;
-      ++detailRequestRef.current;
-      ++listRequestRef.current;
-      if (closeTimerRef.current !== null)
-        window.clearTimeout(closeTimerRef.current);
-    },
-    [],
-  );
-
-  const loadPage = useCallback(
-    async (
-      nextPage: number,
-      targetView: HistoryView,
-      replace = nextPage === 1,
-    ) => {
-      const requestId = ++listRequestRef.current;
-      setLoading(true);
-      setError("");
-      setFailedPage(null);
-      if (nextPage === 1 && replace) {
-        setArticles([]);
-        setTotal(0);
-        setHasMore(false);
-        setPage(1);
-      }
-      try {
-        const response =
-          targetView === "trash"
-            ? await api.listArticleTrash(nextPage, PAGE_SIZE)
-            : await api.listArticles(nextPage, PAGE_SIZE);
-        if (requestId !== listRequestRef.current) return;
-        setArticles((previous) => {
-          if (nextPage === 1 && replace) return response.items;
-          const known = new Set(previous.map((item) => item.id));
-          return [
-            ...previous,
-            ...response.items.filter((item) => !known.has(item.id)),
-          ];
-        });
-        setTotal(response.total);
-        setHasMore(response.has_more);
-        setPage(nextPage);
-      } catch (loadError) {
-        if (requestId === listRequestRef.current) {
-          setError(api.getErrorMessage(loadError));
-          setFailedPage(nextPage);
-        }
-      } finally {
-        if (requestId === listRequestRef.current) setLoading(false);
-      }
-    },
-    [],
-  );
-
-  const loadMonthArticles = useCallback(async (month: string) => {
-    if (!isValidMonth(month)) return;
-    const requestId = ++listRequestRef.current;
-    setLoading(true);
-    setError("");
-    setFailedPage(null);
-    setArticles([]);
-    setTotal(0);
-    setHasMore(false);
-    try {
-      const [year, monthNumber] = month.split("-").map(Number);
-      const items = await api.getArticlesByMonth(year, monthNumber);
-      if (requestId !== listRequestRef.current) return;
-      setArticles(items);
-      setTotal(items.length);
-      setPage(1);
-    } catch (loadError) {
-      if (requestId === listRequestRef.current)
-        setError(api.getErrorMessage(loadError));
-    } finally {
-      if (requestId === listRequestRef.current) setLoading(false);
-    }
-  }, []);
-
-  const loadMonthView = useCallback(async (requestedMonth?: string) => {
-    const requestId = ++listRequestRef.current;
-    setLoading(true);
-    setError("");
-    setFailedPage(null);
-    setArticles([]);
-    setTotal(0);
-    setHasMore(false);
-    try {
-      const availableMonths = await api.getArchiveMonths();
-      if (requestId !== listRequestRef.current) return;
-      setMonths(availableMonths);
-      const requestedIsAvailable =
-        isValidMonth(requestedMonth) &&
-        availableMonths.some((month) => monthKey(month) === requestedMonth);
-      const nextMonth = requestedIsAvailable
-        ? requestedMonth!
-        : availableMonths[0]
-          ? monthKey(availableMonths[0])
-          : "";
-      setSelectedMonth(nextMonth);
-      if (!nextMonth) return;
-      const [year, month] = nextMonth.split("-").map(Number);
-      const items = await api.getArticlesByMonth(year, month);
-      if (requestId !== listRequestRef.current) return;
-      setArticles(items);
-      setTotal(items.length);
-      setPage(1);
-    } catch (loadError) {
-      if (requestId === listRequestRef.current)
-        setError(api.getErrorMessage(loadError));
-    } finally {
-      if (requestId === listRequestRef.current) setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    ++lookup.current;
-    setDateLookupLoading(false);
-    closeDetail();
-    scroll.current?.scrollTo(0, 0);
-    if (view === "month") {
-      void loadMonthView(initialMonth);
-    } else {
-      void loadPage(1, view);
-    }
-  }, [closeDetail, initialMonth, loadMonthView, loadPage, view]);
-
-  const openDetail = useCallback(async (id: string, trigger?: HTMLElement, loaded?: Article) => {
-    ++lookup.current;
-    setDateLookupLoading(false);
-    const activeElement =
-      typeof document !== "undefined" &&
-      document.activeElement instanceof HTMLElement
-        ? document.activeElement
-        : null;
-    detailTriggerRef.current = trigger || activeElement;
-    if (closeTimerRef.current !== null) {
-      window.clearTimeout(closeTimerRef.current);
-      closeTimerRef.current = null;
-    }
-    const requestId = ++detailRequestRef.current;
-    setSelectedId(id);
-    setDetail(null);
-    setDetailError("");
-    setDetailStatus("loading");
-    setMobileDetailOpen(!wide);
-    try {
-      const article = loaded ?? await api.getArticle(id);
-      if (requestId !== detailRequestRef.current) return;
-      setDetail(article);
-      setDetailStatus("ready");
-    } catch (loadError) {
-      if (requestId !== detailRequestRef.current) return;
-      setDetailError(api.getErrorMessage(loadError));
-      setDetailStatus("error");
+    setSelectedId(null);
+    if (wide && detailTriggerRef.current?.isConnected) {
+      detailTriggerRef.current.focus({ preventScroll: true });
     }
   }, [wide]);
 
-  const retryDetail = useCallback(() => {
-    if (selectedId)
-      void openDetail(selectedId, detailTriggerRef.current || undefined);
-  }, [openDetail, selectedId]);
+  useEffect(() => {
+    setDateLookupLoading(false);
+    setSelectedId(null);
+    setFocused(false);
+    return () => lookup.current?.abort();
+  }, [view, initialMonth, activeTag]);
+
+  const openDetail = (id: string, trigger?: HTMLElement, loaded?: Article) => {
+    lookup.current?.abort();
+    void loadMarkdown().catch(() => { /* The reader falls back to plain text. */ });
+    setDateLookupLoading(false);
+    detailTriggerRef.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    if (loaded) client.setQueryData(articleDetailQuery(id).queryKey, loaded);
+    rememberSelection(id);
+    setSelectedId(id);
+  };
 
   const historyReturnTo = useCallback(() => {
     const search = new URLSearchParams();
@@ -326,160 +204,101 @@ export default function HistoryPage({
     return `/history${query ? `?${query}` : ""}`;
   }, [activeTag, selectedMonth, view]);
 
-  const handleEdit = useCallback(
-    (date: string, event?: MouseEvent<HTMLElement>) => {
-      event?.stopPropagation();
-      onEditDate(date, historyReturnTo());
-    },
-    [historyReturnTo, onEditDate],
-  );
+  const handleEdit = (date: string, event?: MouseEvent<HTMLElement>) => {
+    event?.stopPropagation();
+    const row = articles.find(article => article.date === date);
+    if (row) rememberSelection(row.id);
+    onEditDate(date, historyReturnTo());
+  };
 
-  const refreshCurrentView = useCallback(() => {
-    refreshArticles();
-    const currentView = viewRef.current;
-    if (currentView === "month" && selectedMonthRef.current) {
-      void loadMonthArticles(selectedMonthRef.current);
-    } else if (currentView === "timeline" || currentView === "trash") {
-      void loadPage(1, currentView);
+  const handleDelete = async (article: Article | ArticleSummary, event?: MouseEvent<HTMLElement>) => {
+    event?.stopPropagation();
+    if (changingId) return;
+    const confirmed = await confirm({
+      title: "移入记录回收站",
+      message: `确定要把 ${article.date} 的记录移入回收站吗？正文和空间关系会保留，可随时恢复。`,
+      confirmText: "移入回收站",
+      danger: true,
+    });
+    if (!confirmed) return;
+    setChangingId(article.id);
+    try {
+      await api.deleteArticle(article.id);
+      if (openRecord.current === article.id) closeDetail();
+      offerArticleUndo({ id: article.id, date: article.date }, refreshArticles);
+      await invalidateArticleQueries(client, { removedId: article.id });
+    } catch (deleteError) {
+      toast.error(api.getErrorMessage(deleteError));
+    } finally {
+      setChangingId(null);
     }
-  }, [loadMonthArticles, loadPage, refreshArticles]);
+  };
 
-  const handleDelete = useCallback(
-    async (
-      article: Article | ArticleSummary,
-      event?: MouseEvent<HTMLElement>,
-    ) => {
-      event?.stopPropagation();
-      const ok = await confirm({
-        title: "移入记录回收站",
-        message: `确定要把 ${article.date} 的记录移入回收站吗？正文和空间关系会保留，可随时恢复。`,
-        confirmText: "移入回收站",
-        danger: true,
-      });
-      if (!ok) return;
-      try {
-        await api.deleteArticle(article.id);
-        refreshArticles();
-        if (selectedId === article.id) closeDetail();
-        setArticles((previous) =>
-          previous.filter((item) => item.id !== article.id),
-        );
-        setTotal((current) => Math.max(0, current - 1));
-        if (view === "timeline") setHasMore(current => current || page * PAGE_SIZE < Math.max(0, total - 1));
-        if (view === "timeline") void loadPage(page, view, false);
-        offerArticleUndo(
-          { id: article.id, date: article.date },
-          refreshCurrentView,
-        );
-      } catch (deleteError) {
-        setError(api.getErrorMessage(deleteError));
-      }
-    },
-    [
-      closeDetail,
-      confirm,
-      loadPage,
-      page,
-      refreshCurrentView,
-      refreshArticles,
-      selectedId,
-      total,
-      view,
-    ],
-  );
+  const handleRestore = async (article: ArticleSummary) => {
+    if (changingId) return;
+    setChangingId(article.id);
+    try {
+      await api.restoreArticle(article.id);
+      toast.success(`已恢复 ${article.date} 的记录`, { duration: 2600 });
+      await invalidateArticleQueries(client);
+    } catch (restoreError) {
+      toast.error(api.getErrorMessage(restoreError));
+    } finally {
+      setChangingId(null);
+    }
+  };
 
-  const handleRestore = useCallback(
-    async (article: ArticleSummary) => {
-      try {
-        await api.restoreArticle(article.id);
-        refreshArticles();
-        setArticles((previous) =>
-          previous.filter((item) => item.id !== article.id),
-        );
-        setTotal((current) => Math.max(0, current - 1));
-        if (viewRef.current === "trash")
-          void loadPage(pageRef.current, "trash", false);
-        toast.success(`已恢复 ${article.date} 的记录`, { duration: 2600 });
-      } catch (restoreError) {
-        setError(api.getErrorMessage(restoreError));
-      }
-    },
-    [loadPage, refreshArticles],
-  );
-
-  const locateDate = useCallback(
-    async (date: string) => {
-      const token = ++lookup.current;
-      setJumpDate(date);
-      setDateLookupLoading(false);
-      const loadedArticle = articles.find((article) => article.date === date);
-      if (loadedArticle) {
-        void openDetail(loadedArticle.id);
-        return;
-      }
-      setDateLookupLoading(true);
-      try {
-        const article = await api.getTodayArticle(date);
-        if (token !== lookup.current) return;
-        if (article) {
-          void openDetail(article.id, undefined, article);
-        } else {
-          toast.info(`${date} 还没有记录`, {
-            duration: 5000,
-            action: { label: "去记录", onClick: () => handleEdit(date) },
-          });
-        }
-      } catch (lookupError) {
-        if (token !== lookup.current) return;
-        toast.error(`查找 ${date} 失败：${api.getErrorMessage(lookupError)}`, {
-          duration: 3600,
+  const locateDate = async (date: string) => {
+    lookup.current?.abort();
+    setJumpDate(date);
+    const loadedArticle = articles.find(article => article.date === date);
+    if (loadedArticle) {
+      openDetail(loadedArticle.id);
+      return;
+    }
+    const controller = new AbortController();
+    lookup.current = controller;
+    setDateLookupLoading(true);
+    try {
+      const article = await api.getTodayArticle(date, { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      if (article) openDetail(article.id, undefined, article);
+      else {
+        toast.info(`${date} 还没有记录`, {
+          duration: 5000,
+          action: { label: "去记录", onClick: () => handleEdit(date) },
         });
-      } finally {
-        if (token === lookup.current) setDateLookupLoading(false);
       }
-    },
-    [articles, handleEdit, openDetail],
-  );
-
-  const handleViewChange = useCallback(
-    (nextView: string) => {
-      if (!isHistoryView(nextView)) return;
-      closeDetail();
-      setView(nextView);
-      onViewChange?.(nextView);
-    },
-    [closeDetail, onViewChange],
-  );
-
-  const handleMonthChange = useCallback(
-    (month: string) => {
-      if (!isValidMonth(month)) return;
-      setSelectedMonth(month);
-      if (onMonthChange) onMonthChange(month);
-      else void loadMonthArticles(month);
-    },
-    [onMonthChange, loadMonthArticles],
-  );
-
-  const retryList = useCallback(() => {
-    setError("");
-    if (view === "month") {
-      void loadMonthView(selectedMonth || initialMonth);
-    } else if (failedPage && failedPage > 1) {
-      void loadPage(failedPage, view, false);
-    } else {
-      void loadPage(1, view);
+    } catch (lookupError) {
+      if (!controller.signal.aborted) toast.error(`查找 ${date} 失败：${api.getErrorMessage(lookupError)}`, { duration: 3600 });
+    } finally {
+      if (!controller.signal.aborted) setDateLookupLoading(false);
     }
-  }, [failedPage, initialMonth, loadMonthView, loadPage, selectedMonth, view]);
+  };
+
+  const handleViewChange = (nextView: string) => {
+    if (isHistoryView(nextView)) onViewChange?.(nextView);
+  };
+
+  const handleMonthChange = (month: string) => {
+    if (isValidMonth(month)) onMonthChange?.(month);
+  };
+
+  const retryList = () => {
+    if (view === "month") {
+      if (archive.isError) void archive.refetch();
+      if (selectedMonth && monthQuery.isError) void monthQuery.refetch();
+    } else if (list.isFetchNextPageError) void list.fetchNextPage();
+    else void list.refetch();
+  };
 
   const startToday = useCallback(() => {
     onEditDate(formatDate(new Date()), historyReturnTo());
   }, [historyReturnTo, onEditDate]);
 
   useEffect(() => {
-    setMobileDetailOpen(Boolean(selectedId) && !wide);
     if (!wide) setFocused(false);
-  }, [selectedId, wide]);
+  }, [wide]);
 
   const leaveFocus = useCallback(() => {
     setFocused(false);
@@ -512,9 +331,9 @@ export default function HistoryPage({
       <div className="jr-toolbar">
         <Tabs value={view} onValueChange={handleViewChange}>
           <TabsList aria-label="记录视图">
-            <TabsTrigger value="timeline"><List size={16} />时间线</TabsTrigger>
-            <TabsTrigger value="month"><CalendarRange size={16} />按月份</TabsTrigger>
-            <TabsTrigger value="trash"><Trash2 size={16} />回收站</TabsTrigger>
+            <TabsTrigger value="timeline" aria-controls="journal-results"><List size={16} />时间线</TabsTrigger>
+            <TabsTrigger value="month" aria-controls="journal-results"><CalendarRange size={16} />按月份</TabsTrigger>
+            <TabsTrigger value="trash" aria-controls="journal-results"><Trash2 size={16} />回收站</TabsTrigger>
           </TabsList>
         </Tabs>
         <div className="jr-filters">
@@ -570,9 +389,11 @@ export default function HistoryPage({
         </div>
       </div>
       <div className="jr-layout">
-        <section className="jr-list" aria-label="每日记录列表" ref={scroll}>
-          {!wide && view === "month" && !!selectedMonth && !loading && (
+        <section className="jr-list" id="journal-results" role="tabpanel" aria-label="每日记录列表" ref={scroll.attach} onScroll={scroll.onScroll} aria-busy={loading}>
+          {!wide && view === "month" && !!selectedMonth && !loading && !monthQuery.isError && (
             <JournalCalendar month={selectedMonth} rows={articles} today={today}
+              compact active={activeTag}
+              onTag={tag => onMonthChange?.(selectedMonth, tag)}
               onChoose={a => void openDetail(a.id)} onWrite={handleEdit} />
           )}
           {view === "month" && !!activeTag && (
@@ -585,11 +406,14 @@ export default function HistoryPage({
                 <InlineError
                   message={error}
                   onRetry={retryList}
-                  retrying={loading}
+                  retrying={view === "month" ? archive.isFetching || monthQuery.isFetching : list.isFetching}
                 />
               </div>
             )}
 
+            {showVersions && <VersionList items={versions.data!}/>}
+            {view === "trash" && versions.isError && !(versions.error instanceof api.ApiError && versions.error.status === 404) &&
+              <InlineError message="无法读取历史版本" onRetry={()=>void versions.refetch()}/>}
             {groupedArticles.map(group => (
               <section key={group.key} className="jr-group">
                 <header>
@@ -599,10 +423,17 @@ export default function HistoryPage({
                       view === "month" ? `${group.items.length} 天 · ${group.items.reduce((sum, a) => sum + a.word_count, 0).toLocaleString()} 字` : ""}
                     </span>
                   )}
+                  {view === "timeline" && (
+                    <button type="button" className="jr-show-month"
+                      aria-label={`按月份查看 ${group.label}`} onClick={() => handleMonthChange(group.key)}>
+                      查看整月<ChevronRight size={14} aria-hidden="true" />
+                    </button>
+                  )}
                 </header>
                 {group.items.map(article => view === "trash" ?
-                  <DeletedRecordCard key={article.id} article={article} onRestore={() => void handleRestore(article)} /> :
-                  <HistoryCard key={article.id} article={article} selected={selectedId === article.id}
+                  <DeletedRecordCard key={article.id} article={article} disabled={!!changingId} restoring={changingId === article.id} onRestore={() => void handleRestore(article)} /> :
+                  <HistoryCard key={article.id} article={article} selected={(selectedId || selected) === article.id}
+                    deletingId={changingId}
                     today={today}
                     onOpen={event => void openDetail(article.id, event.currentTarget)}
                     onEdit={event => handleEdit(article.date, event)}
@@ -619,24 +450,24 @@ export default function HistoryPage({
               />
             )}
 
-            {!loading && !error && articles.length === 0 && (
+            {!loading && !error && !showVersions && articles.length === 0 && (
               <HistoryEmptyState view={view} onWrite={startToday} />
             )}
 
-            {hasMore && (
+            {hasMore && !list.isFetchNextPageError && (
               <button
                 type="button"
-                onClick={() => void loadPage(page + 1, view)}
-                disabled={loading}
+                onClick={() => void list.fetchNextPage()}
+                disabled={list.isFetching}
                 className="history-load-more"
               >
-                {loading
+                {list.isFetchingNextPage
                   ? "加载中…"
-                  : `加载更多（还剩 ${Math.max(0, total - articles.length)} 条）`}
+                  : total > articles.length ? `加载更多（还剩 ${total - articles.length} 条）` : "加载更多"}
               </button>
             )}
         </section>
-        {wide && !selectedId && view !== "trash" && !!calendarMonth && (
+        {wide && !selectedId && view !== "trash" && !!calendarMonth && !(view === "month" && monthQuery.isError) && (
           <aside className="jr-rail">
             {view === "timeline" && monthQuery.isError
               ? <InlineError message={api.getErrorMessage(monthQuery.error)} onRetry={() => void monthQuery.refetch()} />
@@ -676,6 +507,7 @@ export default function HistoryPage({
                   onClose={closeDetail}
                   onEdit={(date) => handleEdit(date)}
                   onDelete={(article) => void handleDelete(article)}
+                  deletingId={changingId}
                 />
               </div>
             )}
@@ -731,6 +563,7 @@ export default function HistoryPage({
                       onClose={closeDetail}
                       onEdit={(date) => handleEdit(date)}
                       onDelete={(article) => void handleDelete(article)}
+                      deletingId={changingId}
                     />
                   )}
                 </div>
@@ -848,6 +681,7 @@ function DetailError({
 
 function HistoryCard({
   article,
+  deletingId,
   today,
   selected,
   onOpen,
@@ -855,6 +689,7 @@ function HistoryCard({
   onDelete,
 }: {
   article: ArticleSummary;
+  deletingId: string | null;
   selected: boolean;
   today: string;
   onOpen: (event: MouseEvent<HTMLButtonElement>) => void;
@@ -862,17 +697,18 @@ function HistoryCard({
   onDelete: (event?: MouseEvent<HTMLButtonElement>) => void;
 }) {
   const date = new Date(article.date + "T12:00:00");
+  const preview = useMemo(() => cleanPreview(article.preview), [article.preview]);
   const spaces = article.spaces ?? [];
   const yesterday = new Date(today + "T12:00:00");
   yesterday.setDate(yesterday.getDate() - 1);
   const relative = article.date === today ? "今天" : article.date === formatDate(yesterday) ? "昨天" : "";
   return (
-    <article className="jr-entry" data-selected={selected} data-today={article.date === today}>
-      <button type="button" onClick={onOpen} aria-label={`打开 ${article.date} ${article.title || "无标题"} 详情`} className="jr-open">
+    <article className="jr-entry" aria-busy={deletingId === article.id} data-selected={selected} data-today={article.date === today}>
+      <button type="button" onClick={onOpen} disabled={deletingId === article.id} data-article-id={article.id} aria-label={`打开 ${article.date} ${article.title || "无标题"} 详情`} className="jr-open">
         <time dateTime={article.date}><b>{article.date.slice(-2)}</b>{relative || "周" + "日一二三四五六"[date.getDay()]}</time>
         <span className="jr-copy">
           <strong>{article.title || "无标题"} {article.mood && <span>{article.mood}</span>}</strong>
-          <span className="jr-summary">{cleanPreview(article.preview) || "暂无正文摘要"}</span>
+          <span className="jr-summary">{preview || "暂无正文摘要"}</span>
           <span className="jr-meta">
             {spaces.slice(0, 2).map(s => <span key={s}><Folder size={13} />{s}</span>)}
             {article.tags.slice(0, 3).map(t => <span key={t}>#{t}</span>)}
@@ -882,7 +718,8 @@ function HistoryCard({
           </span>
         </span>
       </button>
-      <CardActions onEdit={onEdit} onDelete={onDelete} date={article.date} />
+      {deletingId === article.id ? <span role="status" className="text-xs text-[var(--ui-text-muted)]">正在移入…</span>
+        : <CardActions onEdit={onEdit} onDelete={onDelete} deleteDisabled={!!deletingId} date={article.date} />}
     </article>
   );
 }
@@ -890,11 +727,13 @@ function HistoryCard({
 function CardActions({
   onEdit,
   onDelete,
+  deleteDisabled,
   date,
 }: {
   onEdit: (event?: MouseEvent<HTMLButtonElement>) => void;
   onDelete: (event?: MouseEvent<HTMLButtonElement>) => void;
   date: string;
+  deleteDisabled: boolean;
 }) {
   return (
     <div className="history-card-actions flex shrink-0 items-center gap-1">
@@ -919,6 +758,7 @@ function CardActions({
         <DropdownMenuContent align="end">
           <DropdownMenuItem onSelect={() => onEdit()}><PenLine size={14}/>编辑记录</DropdownMenuItem>
           <DropdownMenuItem
+            disabled={deleteDisabled}
             onSelect={() => onDelete()}
             className="text-[var(--ui-danger-text)]"
           >
@@ -933,9 +773,11 @@ function CardActions({
 
 function DeletedRecordCard({
   article,
-  onRestore,
+  onRestore, disabled, restoring,
 }: {
   article: ArticleSummary;
+  disabled: boolean;
+  restoring: boolean;
   onRestore: () => void;
 }) {
   return (
@@ -961,10 +803,11 @@ function DeletedRecordCard({
       <button
         type="button"
         onClick={onRestore}
+        disabled={disabled} aria-busy={restoring}
         className="history-restore-button shrink-0"
         aria-label={`恢复 ${article.date} 的记录`}
       >
-        <RotateCcw size={13} /> 恢复
+        <RotateCcw size={13} /> {restoring ? "恢复中…" : "恢复"}
       </button>
     </div>
   );
@@ -1028,7 +871,7 @@ function isHistoryView(value: string): value is HistoryView {
   return value === "timeline" || value === "month" || value === "trash";
 }
 
-function JournalCalendar({ month, today, rows, onChoose, onWrite, onShift, onTag, active, loading }: {
+function JournalCalendar({ month, today, rows, onChoose, onWrite, onShift, onTag, active, loading, compact }: {
   month: string;
   today: string;
   rows: ArticleSummary[];
@@ -1038,6 +881,7 @@ function JournalCalendar({ month, today, rows, onChoose, onWrite, onShift, onTag
   onTag?: (tag?: string) => void;
   active?: string;
   loading?: boolean;
+  compact?: boolean;
 }) {
   const [year, number] = month.split("-").map(Number);
   const offset = (new Date(year, number - 1, 1).getDay() + 6) % 7;
@@ -1048,6 +892,7 @@ function JournalCalendar({ month, today, rows, onChoose, onWrite, onShift, onTag
     for (const tag of row.tags) tags.set(tag, (tags.get(tag) ?? 0) + 1);
   }
   const shift = (n: number) => onShift?.(formatDate(new Date(year, number - 1 + n, 1)).slice(0, 7));
+  const orderedTags = [...tags].sort((a, b) => b[1] - a[1]);
   return (
     <div className="jr-calendar" aria-label="记录日历" aria-busy={loading}>
       <header>
@@ -1072,13 +917,20 @@ function JournalCalendar({ month, today, rows, onChoose, onWrite, onShift, onTag
         })}
       </div>
       <p>{loading ? "读取中…" : `记录 ${rows.length} 天 · ${rows.reduce((sum, a) => sum + a.word_count, 0).toLocaleString()} 字`}</p>
-      {onTag && tags.size > 0 && <section className="jr-topics">
+      {onTag && tags.size > 0 && !compact && <section className="jr-topics">
         <h2>当月标签</h2>
-        {[...tags].sort((a, b) => b[1] - a[1]).slice(0, 7).map(([tag, count]) =>
+        {orderedTags.slice(0, 7).map(([tag, count]) =>
           <button key={tag} aria-pressed={tag === active} onClick={() => onTag(tag === active ? undefined : tag)}>
             <span>#</span>{tag}<small>{count}</small>
           </button>)}
       </section>}
+      {onTag && tags.size > 0 && (compact || tags.size > 7) && (
+        <SelectField aria-label="按当月标签筛选" className="jr-tag-filter"
+          value={active && tags.has(active) ? active : ""} onValueChange={tag => onTag(tag || undefined)}>
+          <SelectItem value="">全部标签（{tags.size}）</SelectItem>
+          {orderedTags.map(([tag, count]) => <SelectItem key={tag} value={tag}>#{tag} · {count} 天</SelectItem>)}
+        </SelectField>
+      )}
     </div>
   );
 }

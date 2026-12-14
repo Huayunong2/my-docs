@@ -11,7 +11,7 @@ use axum::http::StatusCode;
 use axum::response::Json;
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -809,13 +809,16 @@ pub(crate) async fn summary(
     State(db): State<AppState>,
     Query(query): Query<KnowledgeSummaryQuery>,
 ) -> Result<Json<KnowledgeSummary>, (StatusCode, String)> {
-    let mut db = db
-        .lock()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    db.knowledge()
-        .summary_for_project(query.project.as_deref())
-        .map(Json)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+    run_blocking(move || {
+        let mut db = db
+            .lock()
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        db.knowledge()
+            .summary_for_project(query.project.as_deref())
+            .map(Json)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+    })
+    .await
 }
 
 /// 服务端全文查询和分页入口；保留 list_cards 以兼容旧客户端的数组返回格式。
@@ -887,25 +890,21 @@ pub(crate) async fn query_cards(
 pub(crate) async fn list_tags(
     State(db): State<AppState>,
 ) -> Result<Json<Vec<KnowledgeTagCount>>, (StatusCode, String)> {
-    let mut db = db
-        .lock()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let rows = db
-        .knowledge()
-        .list()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let mut counts: BTreeMap<String, i64> = BTreeMap::new();
-    for card in rows {
-        for tag in card.tags {
-            *counts.entry(tag).or_default() += 1;
-        }
-    }
-    let mut tags: Vec<KnowledgeTagCount> = counts
-        .into_iter()
-        .map(|(tag, count)| KnowledgeTagCount { tag, count })
-        .collect();
-    tags.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.tag.cmp(&b.tag)));
-    Ok(Json(tags))
+    run_blocking(move || {
+        let counts = db
+            .lock()
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .knowledge()
+            .tag_counts()
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let mut tags: Vec<KnowledgeTagCount> = counts
+            .into_iter()
+            .map(|(tag, count)| KnowledgeTagCount { tag, count })
+            .collect();
+        tags.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.tag.cmp(&b.tag)));
+        Ok(Json(tags))
+    })
+    .await
 }
 
 /// 返回项目目录及其卡片计数；项目本身独立持久化，因此零卡项目也会返回。

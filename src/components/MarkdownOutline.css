@@ -7,10 +7,19 @@
 }
 
 .md-outline-title {
+  display: flex;
+  justify-content: space-between;
+  font-variant-numeric: tabular-nums;
   padding: 8px 12px 4px;
   font-size: 12px;
   font-weight: 600;
   color: var(--ui-text-muted);
+}
+
+.md-outline-list .md-outline-link[aria-current] {
+  color: var(--ui-accent-text);
+  background: var(--ui-surface-selected);
+  font-weight: 650;
 }
 
 .md-outline-list .md-outline-link {

@@ -100,7 +100,28 @@ fn error() -> Error {
     (StatusCode::INTERNAL_SERVER_ERROR, "AI 任务读取失败".into())
 }
 fn snapshot(task: &Task) -> TaskView {
-    let mut view = task.view.clone();
+    let mut view = task_summary(task);
+    view.result.clone_from(&task.view.result);
+    view
+}
+// The list and progress polls should never copy the generated document under the task lock.
+fn task_summary(task: &Task) -> TaskView {
+    let stored = &task.view;
+    let mut view = TaskView {
+        id: stored.id.clone(),
+        task: stored.task.clone(),
+        source_name: stored.source_name.clone(),
+        date: stored.date.clone(),
+        created_at_unix: stored.created_at_unix,
+        status: stored.status.clone(),
+        progress_percent: stored.progress_percent,
+        result: None,
+        error: stored.error.clone(),
+        analysis_job_id: stored.analysis_job_id.clone(),
+        usage: stored.usage.clone(),
+        usage_complete: stored.usage_complete,
+        estimated_cost_cny: stored.estimated_cost_cny,
+    };
     if let Ok(values) = task.context.usage.lock() {
         let complete = !values.is_empty() && values.iter().all(Option::is_some);
         let mut usage = AiUsage {
@@ -406,24 +427,22 @@ fn launch(db: Db, handle: Arc<Mutex<Task>>) {
     }
 }
 pub(crate) async fn list() -> Result<Json<Vec<TaskView>>, Error> {
-    let tasks = store().lock().map_err(|_| error())?;
-    let mut ordered = tasks
+    let handles: Vec<_> = store()
+        .lock()
+        .map_err(|_| error())?
         .values()
-        .filter_map(|h| h.lock().ok())
-        .filter(|t| t.created.elapsed() < Duration::from_secs(3600) || t.view.status == "running")
+        .cloned()
+        .collect();
+    let mut ordered = handles
+        .iter()
+        .filter_map(|handle| {
+            let task = handle.lock().ok()?;
+            (task.created.elapsed() < Duration::from_secs(3600) || task.view.status == "running")
+                .then(|| (task.created, task_summary(&task)))
+        })
         .collect::<Vec<_>>();
-    ordered.sort_by_key(|t| t.created);
-    Ok(Json(
-        ordered
-            .into_iter()
-            .rev()
-            .map(|t| {
-                let mut view = snapshot(&t);
-                view.result = None;
-                view
-            })
-            .collect(),
-    ))
+    ordered.sort_by_key(|(created, _)| std::cmp::Reverse(*created));
+    Ok(Json(ordered.into_iter().map(|(_, view)| view).collect()))
 }
 #[derive(Deserialize)]
 pub(crate) struct ReadQuery {
@@ -434,11 +453,12 @@ pub(crate) async fn read(
     Path(id): Path<String>,
     Query(q): Query<ReadQuery>,
 ) -> Result<Json<TaskView>, Error> {
-    let Json(mut task) = get(Path(id)).await?;
-    if q.summary {
-        task.result = None;
+    if !q.summary {
+        return get(Path(id)).await;
     }
-    Ok(Json(task))
+    let handle = find(&id)?;
+    let task = handle.lock().map_err(|_| error())?;
+    Ok(Json(task_summary(&task)))
 }
 pub(crate) async fn get(Path(id): Path<String>) -> Result<Json<TaskView>, Error> {
     let h = find(&id)?;
@@ -604,6 +624,20 @@ mod tests {
         assert_eq!(finished.usage.as_ref().unwrap().total_tokens, 30);
         assert!(finished.usage_complete);
         assert!((finished.estimated_cost_cny.unwrap() - 0.0001).abs() < 1e-10);
+        let Json(compact) = read(Path(first.id.clone()), Query(ReadQuery { summary: true }))
+            .await
+            .unwrap();
+        assert!(compact.result.is_none());
+        let Json(entries) = list().await.unwrap();
+        let entry = entries.iter().find(|v| v.id == first.id).unwrap();
+        assert!(entry.result.is_none());
+        assert_eq!(entry.estimated_cost_cny, finished.estimated_cost_cny);
+        assert_eq!(compact.usage.unwrap().total_tokens, 30);
+        let Json(full) = read(Path(first.id.clone()), Query(ReadQuery { summary: false }))
+            .await
+            .unwrap();
+        assert!(full.result.is_some());
+        assert_eq!(full.result, finished.result);
         assert_eq!(count.load(Ordering::SeqCst), 1);
         let mut fresh = p.clone();
         fresh.force = true;

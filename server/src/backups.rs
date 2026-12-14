@@ -267,7 +267,8 @@ fn restore_backup_sync(
 
     let restore_result = database
         .restore_from_snapshot(&source)
-        .and_then(|()| database.initialize());
+        .and_then(|()| database.initialize())
+        .and_then(|()| database.reset_agents_after_restore());
     if let Err(restore_error) = restore_result {
         let rollback_result = database.restore_from_snapshot(&restore_state_path);
         if rollback_result.is_ok() {

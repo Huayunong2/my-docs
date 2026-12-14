@@ -1,4 +1,4 @@
-const MAX_TAGS = 12;
+export const MAX_TAGS = 12;
 const MAX_TAG_LENGTH = 24;
 const MAX_SPACE_COUNT = 12;
 const MAX_SPACE_LENGTH = 80;

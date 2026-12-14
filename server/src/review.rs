@@ -96,25 +96,24 @@ pub(crate) async fn due_cards(
     State(db): State<AppState>,
     Query(query): Query<DueQuery>,
 ) -> Result<Json<DueReviewResponse>, (StatusCode, String)> {
-    let today = Local::now().format("%Y-%m-%d").to_string();
-    let mut db = db
-        .lock()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let settings = db
-        .review_settings()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    // 客户端可以临时请求更小批次，但不能绕过用户设置的服务端上限。
-    let requested_limit = query.limit.unwrap_or(settings.session_limit).clamp(1, 100);
-    let limit = requested_limit.min(settings.session_limit);
-    let cards = db
-        .knowledge()
-        .due(limit, &today)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let stats = db
-        .knowledge()
-        .stats(&today)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(DueReviewResponse { cards, stats }))
+    run_blocking(move || {
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        let mut db = db
+            .lock()
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let settings = db
+            .review_settings()
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        // 客户端可以临时请求更小批次，但不能绕过用户设置的服务端上限。
+        let requested_limit = query.limit.unwrap_or(settings.session_limit).clamp(1, 100);
+        let limit = requested_limit.min(settings.session_limit);
+        let (cards, stats) = db
+            .knowledge()
+            .review_session(limit, &today)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        Ok(Json(DueReviewResponse { cards, stats }))
+    })
+    .await
 }
 
 pub(crate) async fn review_settings(

@@ -39,6 +39,7 @@ struct PackageSummary {
 pub(crate) enum PackageImportError {
     Invalid(String),
     Storage(String),
+    Rollback(String),
 }
 
 impl PackageImportError {
@@ -113,6 +114,10 @@ pub(crate) fn import_package(
     package_path: &Path,
     snapshot_dir: &Path,
 ) -> Result<Value, PackageImportError> {
+    let data = read_package(package_path)?;
+    apply_package(db, data, snapshot_dir, false, None)
+}
+pub(crate) fn read_package(package_path: &Path) -> Result<Value, PackageImportError> {
     let file =
         File::open(package_path).map_err(|error| PackageImportError::Storage(error.to_string()))?;
     let mut archive = ZipArchive::new(file)
@@ -123,13 +128,28 @@ pub(crate) fn import_package(
         let entry = archive
             .by_name(&manifest.data_file)
             .map_err(|_| PackageImportError::invalid("迁移包缺少业务数据文件。"))?;
-        serde_json::from_reader(entry)
-            .map_err(|_| PackageImportError::invalid("迁移包业务数据格式无效。"))?
+        let mut limited = entry.take(MAX_PACKAGE_DATA_BYTES + 1);
+        let value = serde_json::from_reader(&mut limited)
+            .map_err(|_| PackageImportError::invalid("迁移包业务数据格式无效。"))?;
+        if limited.limit() == 0 {
+            return Err(PackageImportError::invalid("迁移包业务数据超过 512 MiB。"));
+        }
+        value
     };
     if summarize_archive_data(&data) != manifest.summary {
         return Err(PackageImportError::invalid("迁移包摘要与业务数据不一致。"));
     }
 
+    Ok(data)
+}
+
+pub(crate) fn apply_package(
+    db: &mut Database,
+    data: Value,
+    snapshot_dir: &Path,
+    replace: bool,
+    expected: Option<&str>,
+) -> Result<Value, PackageImportError> {
     let snapshot_name = format!(
         "pre-full-package-{}-{}.db",
         Local::now().format("%Y%m%d-%H%M%S"),
@@ -146,7 +166,7 @@ pub(crate) fn import_package(
     Database::verify_file(&snapshot_path)
         .map_err(|error| PackageImportError::Storage(format!("导入前快照校验失败：{error}")))?;
 
-    let report = match db.portable_archive().import_json(data) {
+    let report = match db.portable_archive().import_json_mode(data, replace) {
         Ok(report) => report,
         Err(error) => {
             let message = error.to_string();
@@ -160,6 +180,15 @@ pub(crate) fn import_package(
         }
     };
 
+    if let Some(hash) = expected {
+        if !db.verify_import(hash) {
+            return rollback(
+                db,
+                &snapshot_path,
+                PackageImportError::Storage("导入后校验失败，已回滚".into()),
+            );
+        }
+    }
     Ok(serde_json::json!({
         "importedArticles": report.imported_articles,
         "importedReviews": report.imported_reviews,
@@ -174,7 +203,7 @@ fn rollback<T>(
     failure: PackageImportError,
 ) -> Result<T, PackageImportError> {
     db.restore_from_snapshot(snapshot_path).map_err(|error| {
-        PackageImportError::Storage(format!(
+        PackageImportError::Rollback(format!(
             "迁移包导入失败且自动回滚失败：{error}。请保留恢复点 {} 并停止继续写入。",
             snapshot_path.display()
         ))
@@ -410,6 +439,32 @@ mod tests {
             .unwrap()
             .is_some());
         assert!(temp.join(result["snapshotName"].as_str().unwrap()).exists());
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn replacement_restores_original_rows_when_postcheck_fails() {
+        let temp = temp_dir("full-package-postcheck");
+        let mut db = Database::new_in_memory().unwrap();
+        let incoming = db.portable_archive().export_json().unwrap();
+        db.articles()
+            .save(ArticleDraft {
+                date: "2026-01-02".into(),
+                title: "before".into(),
+                content: "text".into(),
+                mood: String::new(),
+                tags: vec![],
+                spaces: vec!["Work".into()],
+            })
+            .unwrap();
+        let before = db.portable_archive().export_json().unwrap();
+        let instance = db.instance_id().unwrap();
+        assert!(matches!(
+            apply_package(&mut db, incoming, &temp, true, Some("invalid")),
+            Err(PackageImportError::Storage(_))
+        ));
+        assert_eq!(db.portable_archive().export_json().unwrap(), before);
+        assert_eq!(db.instance_id().unwrap(), instance);
         fs::remove_dir_all(temp).unwrap();
     }
 

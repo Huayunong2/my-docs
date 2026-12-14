@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { ArrowUp, Keyboard, X } from "lucide-react";
-import { isInteractionBlocked, pageLabels, pageShortcuts } from "../../lib/navigationInteractions";
+import { isInteractionBlocked, pageLabels, pageShortcuts, prefersReducedMotion, scrollBehavior } from "../../lib/navigationInteractions";
 import "./interactions.css";
 
 export default function WorkspaceInteractions({
@@ -45,7 +45,7 @@ export default function WorkspaceInteractions({
     scrollTarget.current = null;
     if (previousPage.current === pageKey) return;
     previousPage.current = pageKey;
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (prefersReducedMotion()) return;
     const animation = document
       .getElementById("main-content")
       ?.animate([{ opacity: 0.78 }, { opacity: 1 }], {
@@ -61,14 +61,14 @@ export default function WorkspaceInteractions({
       if (
         !(target instanceof HTMLElement) ||
         !target.closest("#main-content") ||
-        target.closest('.cm-editor,textarea,[role="dialog"],[role="menu"]') ||
-        target.scrollHeight <= target.clientHeight + 100
+        target.closest('.cm-editor,textarea,[role="dialog"],[role="menu"]')
       )
         return;
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
+        if (!target.isConnected || (scrollTarget.current !== target && target.scrollHeight <= target.clientHeight + 100)) return;
         scrollTarget.current = target;
-        setShowTop(target.scrollTop > 500);
+        setShowTop(target.scrollTop > Math.max(400, target.clientHeight * 0.75));
       });
     };
     document.addEventListener("scroll", update, true);
@@ -76,7 +76,7 @@ export default function WorkspaceInteractions({
       cancelAnimationFrame(frame);
       document.removeEventListener("scroll", update, true);
     };
-  }, []);
+  }, [pageKey]);
   const groups = [
     { title: "页面跳转", items: Object.entries(pageShortcuts).map(([key, page]) => [pageLabels[page], `${modifier} ${key}`]) },
     { title: "常用操作", items: [
@@ -87,6 +87,7 @@ export default function WorkspaceInteractions({
   ];
   return (
     <>
+      <div className="ix-reading-progress" aria-hidden="true" />
       {showTop && !open && (
         <button
           type="button"
@@ -96,9 +97,7 @@ export default function WorkspaceInteractions({
           onClick={() =>
             scrollTarget.current?.scrollTo({
               top: 0,
-              behavior: matchMedia("(prefers-reduced-motion: reduce)").matches
-                ? "auto"
-                : "smooth",
+              behavior: scrollBehavior(),
             })
           }
         >
@@ -116,7 +115,7 @@ export default function WorkspaceInteractions({
             onCloseAutoFocus={(event) => {
               event.preventDefault();
               if (restoreFocus.current?.isConnected)
-                restoreFocus.current.focus();
+                restoreFocus.current.focus({preventScroll: true});
             }}
           >
             <header>

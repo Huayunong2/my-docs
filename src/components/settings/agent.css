@@ -1,0 +1,107 @@
+.agent-ui,
+.agent-ui form,
+.agent-config {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.agent-ui {
+  color: var(--ui-text);
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.agent-ui :is(p, small) {
+  display: block;
+  font-size: 13px;
+  color: var(--ui-text-muted);
+}
+.agent-ui summary {
+  color: var(--ui-accent-text);
+  cursor: pointer;
+  padding-block: 8px;
+}
+.agent-ui pre {
+  white-space: pre-wrap;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--ui-surface-inset);
+  font-size: 13px;
+}
+.agent-row,
+.agent-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.agent-row {
+  justify-content: space-between;
+}
+.agent-row > div:first-child {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+.agent-item {
+  padding-top: 12px;
+  border-top: 1px solid var(--ui-border);
+}
+.agent-ui fieldset {
+  min-width: 0;
+}
+.agent-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 8px;
+  margin-block-start: 8px;
+}
+.agent-grid label {
+  display: flex;
+  gap: 10px;
+  padding: 12px;
+  align-items: flex-start;
+  border: 1px solid var(--ui-border);
+  border-radius: 10px;
+  cursor: pointer;
+}
+.agent-grid label:has(:checked) {
+  border-color: var(--ui-accent-text);
+  background: var(--ui-surface-soft);
+}
+.agent-grid label:has(:disabled) {
+  opacity: 0.65;
+  cursor: default;
+}
+.agent-dialog {
+  position: fixed;
+  z-index: 81;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(calc(100% - 24px), 580px);
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: 16px;
+  padding: clamp(16px, 4vw, 24px);
+  background: var(--ui-surface-raised);
+  border: 1px solid var(--ui-border);
+}
+.agent-dialog h2 {
+  font-weight: 650;
+  font-size: 18px;
+}
+.agent-dialog .agent-actions {
+  justify-content: flex-end;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .agent-dialog {
+    animation: agent-in 0.16s ease-out;
+  }
+  @keyframes agent-in {
+    from {
+      opacity: 0;
+    }
+  }
+}

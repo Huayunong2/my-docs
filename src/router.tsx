@@ -1,26 +1,37 @@
-import { lazy, useCallback } from "react";
+import { useCallback } from "react";
 import {
   Navigate,
   createRootRoute,
   createRoute,
   createRouter,
+  lazyRouteComponent,
+  type RouteComponent,
   useLocation,
   useParams,
   useSearch,
 } from "@tanstack/react-router";
+import { loadMarkdown } from "./components/workspace/DeferredMarkdown";
+import { loadEditor } from "./components/workspace/DeferredEditor";
+import { preloadSplit } from "./components/workspace/ResponsiveSplit";
 import PageLoadError from "./components/workspace/PageLoadError";
-import AppShell, { useAppShell } from "./App";
+import AppShell, { PageFallback, pageLoaders, useAppShell } from "./App";
 import type { KnowledgeCardStatus, KnowledgeCardType } from "./lib/api";
 
-const TodayPage = lazy(() => import("./components/TodayPage"));
-const HistoryPage = lazy(() => import("./components/HistoryPage"));
-const SearchPage = lazy(() => import("./components/SearchPage"));
-const StatsPage = lazy(() => import("./components/StatsPage"));
-const ReviewsPage = lazy(() => import("./components/ReviewsPage"));
-const ReviewPage = lazy(() => import("./components/ReviewPage"));
-const KnowledgePage = lazy(() => import("./components/KnowledgePage"));
-const KnowledgeTrashPage = lazy(() => import("./components/KnowledgeTrashPage"));
-const SettingsPage = lazy(() => import("./components/SettingsPage"));
+const TodayPage = lazyRouteComponent(pageLoaders.today);
+const HistoryPage = lazyRouteComponent(pageLoaders.history);
+const SearchPage = lazyRouteComponent(pageLoaders.search);
+const StatsPage = lazyRouteComponent(pageLoaders.stats);
+const ReviewsPage = lazyRouteComponent(pageLoaders.reviews);
+const ReviewPage = lazyRouteComponent(pageLoaders.review);
+const KnowledgePage = lazyRouteComponent(pageLoaders.knowledge);
+const KnowledgeTrashPage = lazyRouteComponent(() => import("./components/KnowledgeTrashPage"));
+const SettingsPage = lazyRouteComponent(pageLoaders.settings);
+
+// The route wrappers bind URL state and shell callbacks. Let the router load
+// the requested page while it resolves that route, before rendering the wrapper.
+function withPage(route: RouteComponent, page: Pick<RouteComponent, "preload">): RouteComponent {
+  return Object.assign(route, { preload: () => page.preload?.() });
+}
 
 export type AppSearch = {
   q?: string;
@@ -41,6 +52,7 @@ export type AppSearch = {
   quality?: string;
   view?: "list" | "detail";
   reviewKind?: "weekly" | "monthly";
+  reviewId?: string;
   reviewStatus?: "draft" | "confirmed";
 };
 
@@ -74,6 +86,7 @@ function validateAppSearch(search: Record<string, unknown>): AppSearch {
     page: positiveInteger(search.page),
     view: view === "detail" ? "detail" : view === "list" ? "list" : undefined,
     reviewKind: validReviewKind(stringValue(search.reviewKind)),
+    reviewId: stringValue(search.reviewId),
     reviewStatus: validReviewStatus(stringValue(search.reviewStatus)),
   };
 }
@@ -142,13 +155,18 @@ const indexRoute = createRoute({
 const todayRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/today",
-  component: TodayRoute,
+  beforeLoad: ({ preload }) => {
+    if (preload || !window.matchMedia("(min-width: 768px)").matches) return;
+    preloadSplit(768);
+    void loadEditor().catch(() => { /* DeferredEditor retains the plain text fallback. */ });
+  },
+  component: withPage(TodayRoute, TodayPage),
 });
 
 const historyRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/history",
-  component: HistoryRoute,
+  component: withPage(HistoryRoute, HistoryPage),
 });
 
 const archiveRoute = createRoute({
@@ -160,55 +178,60 @@ const archiveRoute = createRoute({
 const searchRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/search",
-  component: SearchRoute,
+  component: withPage(SearchRoute, SearchPage),
 });
 
 const statsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/stats",
-  component: StatsRoute,
+  component: withPage(StatsRoute, StatsPage),
 });
 
 const reviewsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/reviews",
-  component: ReviewsRoute,
+  component: withPage(ReviewsRoute, ReviewsPage),
 });
 
 const reviewRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/review",
-  component: ReviewRoute,
+  component: withPage(ReviewRoute, ReviewPage),
 });
 
 const knowledgeRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/knowledge",
-  component: KnowledgeRoute,
+  component: withPage(KnowledgeRoute, KnowledgePage),
 });
 
 const knowledgeNewRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/knowledge/new",
-  component: KnowledgeNewRoute,
+  component: withPage(KnowledgeNewRoute, KnowledgePage),
 });
 
 const knowledgeTrashRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/knowledge/trash",
-  component: KnowledgeTrashRoute,
+  component: KnowledgeTrashPage,
 });
 
 const knowledgeDetailRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/knowledge/$cardId",
-  component: KnowledgeDetailRoute,
+  beforeLoad: () => {
+    preloadSplit();
+    // Let the document request start as soon as its page is ready.
+    void loadMarkdown().catch(() => { /* DeferredMarkdown handles rendering failures. */ });
+  },
+  component: withPage(KnowledgeDetailRoute, KnowledgePage),
 });
 
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/settings",
-  component: SettingsRoute,
+  component: withPage(SettingsRoute, SettingsPage),
 });
 
 const routeTree = rootRoute.addChildren([
@@ -246,7 +269,7 @@ function TodayRoute() {
       onDateChange={(date) => shell.openRecordDate(date, search.returnTo)}
       returnTo={search.returnTo}
       onReturn={search.returnTo ? returnFromToday : undefined}
-      returnLabel={search.returnTo?.startsWith("/history") ? "记录" : search.returnTo?.startsWith("/search") ? "搜索结果" : "复盘库"}
+      returnLabel={search.returnTo?.startsWith("/history") ? "记录" : search.returnTo?.startsWith("/search") ? "搜索结果" : search.returnTo === "/review" ? "记忆复习" : search.returnTo?.startsWith("/stats") ? "统计" : "复盘库"}
       onNavigate={shell.navigate}
       zen={shell.zen}
       onToggleZen={shell.onToggleZen}
@@ -277,7 +300,8 @@ function HistoryRoute() {
 }
 
 function ArchiveRoute() {
-  return <Navigate to="/history" search={{ historyView: "month" } as never} replace />;
+  const { historyMonth, tag } = useRootSearch();
+  return <Navigate to="/history" search={{ historyView: "month", historyMonth, tag } as never} replace />;
 }
 
 function SearchRoute() {
@@ -308,7 +332,7 @@ function StatsRoute() {
     <StatsPage
       requestedTab={search.tab}
       onTabChange={(tab) => shell.updateSearch({ tab: tab === "records" ? undefined : tab }, true)}
-      onEditDate={shell.openRecordDate}
+      onEditDate={date => shell.openRecordDate(date, window.location.pathname + window.location.search, true)}
       onSearchTerm={shell.openSearchTerm}
       onNavigate={shell.navigate}
       onOpenKnowledgeQuality={shell.openKnowledgeQuality}
@@ -337,6 +361,8 @@ function ReviewsRoute() {
       initialQuery={search.q}
       initialKind={search.reviewKind}
       initialStatus={search.reviewStatus}
+      reviewId={search.reviewId}
+      onCloseLinkedReview={() => shell.updateSearch({reviewId: undefined},true)}
       onQueryChange={handleQueryChange}
       onKindChange={handleKindChange}
       onStatusChange={handleStatusChange}
@@ -347,7 +373,7 @@ function ReviewsRoute() {
 
 function ReviewRoute() {
   const shell = useAppShell();
-  return <ReviewPage onEditDate={shell.openRecordDate} onNavigate={shell.navigate} onOpenKnowledgeCard={shell.openKnowledgeCard} />;
+  return <ReviewPage onEditDate={date => shell.openRecordDate(date, "/review", true)} onNavigate={shell.navigate} onOpenKnowledgeCard={shell.openKnowledgeCard} />;
 }
 
 function KnowledgeRoute() {
@@ -356,10 +382,6 @@ function KnowledgeRoute() {
 
 function KnowledgeNewRoute() {
   return <KnowledgeRouteContent forcedView="detail" />;
-}
-
-function KnowledgeTrashRoute() {
-  return <KnowledgeTrashPage />;
 }
 
 function KnowledgeDetailRoute() {
@@ -420,8 +442,12 @@ function SettingsRoute() {
 export const router = createRouter({
   routeTree,
   defaultPreload: "intent",
+  defaultPendingComponent: PageFallback,
+  defaultPendingMs: 120,
+  defaultPendingMinMs: 0,
   defaultErrorComponent: PageLoadError,
-  scrollRestoration: true,
+  // The journal restores its own paginated list after the rows have mounted.
+  scrollRestoration: ({ location }) => location.pathname !== "/history",
 });
 
 declare module "@tanstack/react-router" {
